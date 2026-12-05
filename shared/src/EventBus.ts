@@ -241,6 +241,22 @@ export class EventBus {
     }
 
     /**
+     * Whether an event with this idempotency key exists (in any state).
+     * Lets an emitter skip expensive payload preparation (e.g. attachment
+     * downloads) for something it already emitted; the unique constraint
+     * on insert stays the authority against races.
+     *
+     * @param idempotencyKey - The key the emitter would use.
+     * @returns `true` when a row with that key exists.
+     */
+    async hasIdempotencyKey(idempotencyKey: string): Promise<boolean> {
+        const result = await this.connection
+            .getPool()
+            .query(`SELECT 1 FROM events WHERE idempotency_key = $1 LIMIT 1`, [idempotencyKey]);
+        return result.rows.length > 0;
+    }
+
+    /**
      * Fetch one event by id. Returns `undefined` if not found. Mirrors
      * {@link import("./StepResultBus").StepResultBus.getById} so
      * notification consumers can promote a payload-only id into a full

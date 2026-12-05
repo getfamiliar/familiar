@@ -11,7 +11,7 @@ import { buildTeslaTools } from "./tools/index.js";
  * vehicle list, full state, position, and the Supercharger / Premium
  * Connectivity invoice PDFs the monthly bookkeeping needs.
  *
- * Authentication is host-side (`data/tesla/auth.json`); the agent
+ * Authentication is host-side (secret `tesla/auth`); the agent
  * container never sees a token. The plugin emits no events and runs no
  * pollers — every capability is a tool the agent calls on demand.
  *
@@ -22,6 +22,7 @@ export default definePlugin({
     id: "tesla",
     workspaceTemplate: path.join(import.meta.dirname, "..", "workspace-template"),
     host: {
+        secrets: ["tesla/*"],
         start: (ctx) => startTeslaDaemon(ctx),
         // Nothing to release: no pollers or sockets, and `start` replaces
         // the active session on a restart (config reload).

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
     dockerExec,
@@ -29,9 +29,11 @@ export const PROXY_LISTEN_PORT = 18080;
 /** Mount point of the generated Caddyfile inside the proxy container. */
 const CONTAINER_CADDYFILE = "/etc/caddy/Caddyfile";
 
-/** File names under `<dataDir>/tailscale/`. */
-const SECRET_FILE = "proxy-secret";
+/** File name under `<dataDir>/tailscale/`. */
 const CADDYFILE = "Caddyfile";
+
+/** The plugin's former on-disk proxy secret; removed when found. */
+export const LEGACY_SECRET_FILE = "proxy-secret";
 
 /** Inputs for {@link buildProxyRunArgs}. */
 export interface ProxyRunOptions {
@@ -43,26 +45,15 @@ export interface ProxyRunOptions {
 }
 
 /**
- * Read the plugin's trusted-proxy secret, creating it on first use. The
- * file is mode 0600 and survives restarts, so the registration and the
- * Caddyfile always agree.
- *
- * @param pluginDataDir `<dataDir>/tailscale`.
- * @returns The secret.
+ * Environment variable through which the proxy container gets the
+ * trusted-proxy secret; the Caddyfile only references it, so the secret
+ * is neither on disk nor on a process list.
  */
-export function readOrCreateProxySecret(pluginDataDir: string): string {
-    const file = path.join(pluginDataDir, SECRET_FILE);
-    if (existsSync(file)) {
-        const existing = readFileSync(file, "utf-8").trim();
-        if (existing !== "") {
-            return existing;
-        }
-    }
-    mkdirSync(pluginDataDir, { recursive: true });
-    const secret = randomBytes(32).toString("base64url");
-    writeFileSync(file, `${secret}\n`, { mode: 0o600 });
-    chmodSync(file, 0o600);
-    return secret;
+export const PROXY_SECRET_ENV = "FAMILIAR_PROXY_SECRET";
+
+/** @returns A fresh trusted-proxy secret (one per plugin start). */
+export function generateProxySecret(): string {
+    return randomBytes(32).toString("base64url");
 }
 
 /**
@@ -73,11 +64,13 @@ export function readOrCreateProxySecret(pluginDataDir: string): string {
  * scheme and tailnet host. Admin API, automatic HTTPS and config
  * persistence are off.
  *
- * @param secret Trusted-proxy secret.
+ * The secret comes from the container's environment
+ * ({@link PROXY_SECRET_ENV}).
+ *
  * @param webServerPort Port of the host webserver.
  * @returns Caddyfile text.
  */
-export function buildCaddyfile(secret: string, webServerPort: number): string {
+export function buildCaddyfile(webServerPort: number): string {
     return [
         "{",
         "\tadmin off",
@@ -91,7 +84,7 @@ export function buildCaddyfile(secret: string, webServerPort: number): string {
         `:${PROXY_LISTEN_PORT} {`,
         "\tbind 127.0.0.1",
         `\treverse_proxy host.docker.internal:${webServerPort} {`,
-        `\t\theader_up ${PROXY_SECRET_HEADER} "${secret}"`,
+        `\t\theader_up ${PROXY_SECRET_HEADER} "{env.${PROXY_SECRET_ENV}}"`,
         "\t}",
         "}",
         "",
@@ -120,6 +113,8 @@ export function buildProxyRunArgs(options: ProxyRunOptions): string[] {
         `${options.uid}:${options.gid}`,
         "-v",
         `${options.caddyfilePath}:${CONTAINER_CADDYFILE}:ro`,
+        "-e",
+        PROXY_SECRET_ENV,
         CADDY_IMAGE,
         "caddy",
         "run",
@@ -132,8 +127,9 @@ export function buildProxyRunArgs(options: ProxyRunOptions): string[] {
 
 /**
  * (Re)create and start the proxy after the sidecar is up: write the
- * Caddyfile (0600), pull the pinned image if missing, replace a stale
- * container.
+ * Caddyfile (no secret in it), pull the pinned image if missing, replace
+ * a stale container. The secret reaches the container through the docker
+ * CLI's environment.
  *
  * @param pluginDataDir `<dataDir>/tailscale`.
  * @param secret Trusted-proxy secret.
@@ -149,13 +145,15 @@ export async function startProxy(
 ): Promise<void> {
     mkdirSync(pluginDataDir, { recursive: true });
     const caddyfilePath = path.join(pluginDataDir, CADDYFILE);
-    writeFileSync(caddyfilePath, buildCaddyfile(secret, webServerPort), { mode: 0o600 });
+    writeFileSync(caddyfilePath, buildCaddyfile(webServerPort), { mode: 0o600 });
     chmodSync(caddyfilePath, 0o600);
     if (!(await isImagePresent(CADDY_IMAGE))) {
         await dockerExec(["pull", CADDY_IMAGE]);
     }
     await removeContainer(PROXY_CONTAINER_NAME);
-    await dockerExec(buildProxyRunArgs({ caddyfilePath, ...ids }));
+    await dockerExec(buildProxyRunArgs({ caddyfilePath, ...ids }), {
+        env: { ...process.env, [PROXY_SECRET_ENV]: secret },
+    });
 }
 
 /** Stop and remove the proxy; tolerates a missing container. */

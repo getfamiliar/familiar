@@ -1,41 +1,34 @@
 import OpenAI, { toFile } from "openai";
 
+/** Secret holding the OpenAI API key (the core inference key convention). */
+export const OPENAI_KEY_SECRET = "inference/keys/openai";
+
 /**
- * Module-private OpenAI key. Populated once when the plugin is
- * initialized (see {@link setApiKey} and the `start(ctx)` hook in
- * `index.ts`); read on every {@link transcribeAudio} call.
+ * Module-private source of the OpenAI key, installed by the plugin's
+ * `prepare(ctx)` hook (see `index.ts`) and asked on every
+ * {@link transcribeAudio} call, so a key changed with `familiar secrets
+ * set` applies at once. Resolves to `undefined` when no key is stored.
  *
  * Module-level rather than parameter-passed so callers in other
  * plugins don't have to know about — or read — Whisper's
  * authentication: `transcribeAudio(audio, name)` is the entire
  * surface they see.
  */
-let apiKey: string | undefined;
+let apiKeyProvider: (() => Promise<string | undefined>) | undefined;
 
 /**
- * Install the OpenAI API key. Called once by the plugin manifest's
- * `start(ctx)` hook with `ctx.config.getString("inference.apiKeys.openai")`,
- * and from the plugin's own CLI commands before they run (because
- * one-shot CLI invocations don't go through `startDaemons`).
+ * Install the source of the OpenAI API key. Idempotent; a later call
+ * replaces the earlier provider (plugin restart).
  *
- * Idempotent — safe to call multiple times. Empty strings are
- * rejected so a misconfigured field surfaces here instead of as an
- * opaque OpenAI auth failure on the next transcription.
+ * @param provider Returns the key, or `undefined` when none is stored.
  */
-export function setApiKey(key: string): void {
-    if (!key) {
-        throw new Error("setApiKey requires a non-empty key.");
-    }
-    apiKey = key;
+export function setApiKeyProvider(provider: () => Promise<string | undefined>): void {
+    apiKeyProvider = provider;
 }
 
-/**
- * Forget the installed key, so a config reload that removed
- * `inference.apiKeys.openai` deactivates transcription (calls then fail
- * with the "not initialized" error).
- */
-export function clearApiKey(): void {
-    apiKey = undefined;
+/** Forget the key source (plugin stop); transcription then fails with "not initialized". */
+export function clearApiKeyProvider(): void {
+    apiKeyProvider = undefined;
 }
 
 /**
@@ -56,13 +49,18 @@ export function clearApiKey(): void {
  * @param audio The raw audio bytes.
  * @param filename The original filename (only the extension matters).
  * @returns The transcribed text.
- * @throws If the plugin has not been initialized via {@link setApiKey}
- *   or the API call fails.
+ * @throws If the plugin is not initialized, no key is stored, or the API call fails.
  */
 export async function transcribeAudio(audio: Buffer, filename: string): Promise<string> {
-    if (!apiKey) {
+    if (apiKeyProvider === undefined) {
         throw new Error(
-            "transcribe-whisper is not initialized: call setApiKey, or run inside the host daemon so the plugin's start(ctx) hook fires.",
+            "transcribe-whisper is not initialized: run inside the host daemon (or a familiar CLI command) so the plugin's prepare(ctx) hook fires.",
+        );
+    }
+    const apiKey = await apiKeyProvider();
+    if (apiKey === undefined || apiKey === "") {
+        throw new Error(
+            `transcribe-whisper has no OpenAI API key — store it with "familiar secrets set ${OPENAI_KEY_SECRET}".`,
         );
     }
     const client = new OpenAI({ apiKey });

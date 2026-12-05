@@ -153,6 +153,22 @@ export class Bastion {
     }
 
     /**
+     * Start one more module on the running bastion. The daemon uses it to
+     * bring up the gateways that need an unlocked secret store after the
+     * secrets gateway was already serving. It is stopped with the others.
+     *
+     * @throws Error when the bastion isn't running, or the module's start throws.
+     */
+    async addModule(module: BastionModule): Promise<void> {
+        if (this.httpServer === null) {
+            throw new Error("bastion not started yet");
+        }
+        await module.start(this);
+        this.startedModules.push(module);
+        this.config.log.info(`bastion module started: ${module.name}`);
+    }
+
+    /**
      * Stop modules in reverse start order, then close the HTTP server.
      * One module's stop failing does not abort the rest — every module
      * gets a chance to drain.

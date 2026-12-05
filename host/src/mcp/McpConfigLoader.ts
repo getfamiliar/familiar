@@ -9,6 +9,7 @@ import {
     type McpNetwork,
     type McpSource,
 } from "./McpEntry.js";
+import { isSecretMcpEnv, mcpEnvSecretName } from "./McpSecrets.js";
 
 /**
  * Result of an `mcp.yml` lint pass. Mirrors the shape of
@@ -173,7 +174,7 @@ function validateEntry(id: string, value: unknown, errors: string[], warnings: s
         requireString(e, id, "url", errors);
     }
 
-    validateEnv(id, e.env, errors);
+    validateEnv(id, e.env, errors, warnings);
     validateStringArray(id, "volumes", e.volumes, errors);
     validateStringArray(id, "args", e.args, errors);
     validateStringArray(id, "allowlist", e.allowlist, errors);
@@ -227,7 +228,7 @@ function requireString(
  * with at least `name` and `value`; optional fields are typechecked
  * but their absence is fine.
  */
-function validateEnv(id: string, value: unknown, errors: string[]): void {
+function validateEnv(id: string, value: unknown, errors: string[], warnings: string[]): void {
     if (value === undefined) {
         return;
     }
@@ -250,6 +251,19 @@ function validateEnv(id: string, value: unknown, errors: string[]): void {
         }
         if (env.is_secret !== undefined && typeof env.is_secret !== "boolean") {
             errors.push(`mcp.yml entry "${id}": env[${i}].is_secret must be a boolean.`);
+        }
+        if (
+            typeof env.name === "string" &&
+            typeof env.value === "string" &&
+            env.value !== "" &&
+            isSecretMcpEnv({ name: env.name, is_secret: env.is_secret })
+        ) {
+            // A warning, not an error: an error would block every CLI
+            // command (the CLI parses mcp.yml at start) — including the
+            // `familiar secrets set` that fixes it. The value is ignored.
+            warnings.push(
+                `mcp.yml entry "${id}": env ${env.name} is a secret — its value here is ignored and should be removed: store it with "familiar secrets set ${mcpEnvSecretName(id, env.name)}", then set value: "".`,
+            );
         }
         if (env.example !== undefined && typeof env.example !== "string") {
             errors.push(`mcp.yml entry "${id}": env[${i}].example must be a string.`);

@@ -6,7 +6,7 @@ It is a core plugin (`familiar.bundled`, always loaded). It needs the web UI (`w
 
 ## Requirements
 
-- **An OpenAI API key** in `inference.apiKeys.openai` (`familiar config set inference.apiKeys.openai`). It is read on every call, so no restart is needed. GPT-Live costs $0.05 per minute of call, billed per second; background work is billed by the assistant's own model.
+- **An OpenAI API key** in the secret store at `inference/keys/openai` (`familiar secrets set inference/keys/openai`). It is read on every call, so no restart is needed. GPT-Live costs $0.05 per minute of call, billed per second; background work is billed by the assistant's own model.
 - **HTTPS.** Browsers only allow the microphone on secure pages: open familiar over HTTPS, e.g. its Tailscale address (`tailscale` plugin), or on `localhost`.
 
 Without either, the page shows what is missing instead of the call button.

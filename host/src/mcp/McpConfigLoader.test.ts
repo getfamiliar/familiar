@@ -113,3 +113,23 @@ fetch:
         assert.match(result.errors.join("\n"), /idleTimeoutSeconds/);
     });
 });
+
+describe("McpConfigLoader — secret env values", () => {
+    it("warns about a secret value in mcp.yml (without blocking) and names the secret to set", () => {
+        const file = path.join(scratch, "mcp.yml");
+        writeFileSync(
+            file,
+            'github:\n  title: G\n  description: g\n  source: external\n  url: http://x\n  env:\n    - name: GITHUB_TOKEN\n      value: ghp_real\n    - name: REGION\n      value: eu\n    - name: EMPTY_TOKEN\n      value: ""\n',
+        );
+        const result = lintMcpConfigFile(file);
+        assert.equal(result.ok, true, JSON.stringify(result.errors));
+        assert.deepEqual(
+            result.warnings.filter((w) => w.includes("secret")).length,
+            1,
+            JSON.stringify(result.warnings),
+        );
+        assert.ok(
+            result.warnings.some((w) => w.includes("familiar secrets set mcp/github/GITHUB_TOKEN")),
+        );
+    });
+});

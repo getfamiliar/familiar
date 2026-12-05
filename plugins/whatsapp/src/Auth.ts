@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import type { HostContext } from "@getfamiliar/shared";
-import { type AuthenticationState, useMultiFileAuthState } from "@whiskeysockets/baileys";
+import { type AuthenticationState, makeCacheableSignalKeyStore } from "@whiskeysockets/baileys";
+import { clearSecretAuthState, useSecretAuthState } from "./SecretAuthState.js";
 
 /**
  * The two WhatsApp accounts the plugin can pair:
@@ -15,12 +15,20 @@ import { type AuthenticationState, useMultiFileAuthState } from "@whiskeysockets
 export type WhatsAppAccount = "user" | "agent";
 
 /**
- * Subdirectory under `<dataDir>/` where baileys' multi-file auth state
- * of each account is persisted. Kept separate from any future on-disk
- * state the plugin might add (caches, group metadata snapshots, etc.)
- * so the `link` / `logout` flow can wipe credentials surgically.
+ * Secret-store prefix of each account's baileys auth state: the
+ * credentials at `<prefix>creds`, every Signal key at
+ * `<prefix>keys/<type>/<base64url(id)>`.
  */
-const AUTH_SUBDIRS: Readonly<Record<WhatsAppAccount, string>> = {
+const SECRET_PREFIXES: Readonly<Record<WhatsAppAccount, string>> = {
+    user: "whatsapp/user/",
+    agent: "whatsapp/agent/",
+};
+
+/**
+ * Directories of the file-based auth state from before the secret store.
+ * No longer read; only checked to warn about leftovers.
+ */
+const LEGACY_AUTH_SUBDIRS: Readonly<Record<WhatsAppAccount, string>> = {
     user: path.join("whatsapp", "auth"),
     agent: path.join("whatsapp", "agent-auth"),
 };
@@ -53,40 +61,43 @@ export function logoutSubcommandFor(account: WhatsAppAccount): string {
  * + `saveCreds`) and adds:
  *
  * - `account`: which of the two accounts this state belongs to.
- * - `authDir`: absolute path so callers can log it / pass it to a fresh
- *   `useMultiFileAuthState` after a wipe, without re-deriving from
- *   `dataDir`.
- * - `hasExistingCreds`: `true` iff a `creds.json` was present *before*
- *   `useMultiFileAuthState` materialized an empty one. Drives the
- *   daemon's "do we need a fresh QR" decision and the `status` command.
+ * - `location`: where the state lives (for messages).
+ * - `hasExistingCreds`: `true` iff credentials were stored before this
+ *   load. Drives the daemon's "do we need a fresh QR" decision and the
+ *   `status` command.
  */
 export interface WhatsAppAuth {
     readonly account: WhatsAppAccount;
     readonly state: AuthenticationState;
     readonly saveCreds: () => Promise<void>;
-    readonly authDir: string;
+    readonly location: string;
     readonly hasExistingCreds: boolean;
 }
 
 /**
- * Prepare the host-side auth directory of `account` and load any
- * existing baileys credentials from it. The directory is created on
- * demand so callers never need to mkdir it themselves.
+ * Load the baileys auth state of `account` from the secret store. Key
+ * reads are cached in memory (`makeCacheableSignalKeyStore`), so a busy
+ * chat doesn't hit the store for every message; writes go through.
  *
- * `hasExistingCreds` is captured *before* `useMultiFileAuthState` runs,
- * since that helper writes a placeholder `creds.json` on first call —
- * checking it after would always return `true`.
- *
- * @param ctx Host context providing `dataDir`.
+ * @param ctx Host context providing `secrets`, `dataDir` and the logger.
  * @param account Which account's credentials to load.
  * @returns The loaded auth state.
+ * @throws SecretsLockedError when the secret store is locked.
  */
 export async function loadAuth(ctx: HostContext, account: WhatsAppAccount): Promise<WhatsAppAuth> {
-    const authDir = path.join(ctx.dataDir, AUTH_SUBDIRS[account]);
-    await mkdir(authDir, { recursive: true });
-    const hasExistingCreds = existsSync(path.join(authDir, "creds.json"));
-    const { state, saveCreds } = await useMultiFileAuthState(authDir);
-    return { account, state, saveCreds, authDir, hasExistingCreds };
+    warnAboutLegacyAuthDir(ctx, account);
+    const prefix = SECRET_PREFIXES[account];
+    const loaded = await useSecretAuthState(ctx.secrets, prefix);
+    return {
+        account,
+        state: {
+            creds: loaded.state.creds,
+            keys: makeCacheableSignalKeyStore(loaded.state.keys),
+        },
+        saveCreds: loaded.saveCreds,
+        location: `secret store ${prefix}*`,
+        hasExistingCreds: loaded.hasExistingCreds,
+    };
 }
 
 /**
@@ -95,12 +106,25 @@ export async function loadAuth(ctx: HostContext, account: WhatsAppAccount): Prom
  * and by the daemon when WhatsApp reports the device was logged out
  * (e.g. user removed it via the phone's Linked Devices screen).
  *
- * Idempotent: a missing directory is treated as already-clean.
+ * Idempotent: an account without stored state is already clean.
  *
- * @param ctx Host context providing `dataDir`.
+ * @param ctx Host context providing `secrets`.
  * @param account Which account's credentials to wipe.
  */
 export async function clearAuth(ctx: HostContext, account: WhatsAppAccount): Promise<void> {
-    const authDir = path.join(ctx.dataDir, AUTH_SUBDIRS[account]);
-    await rm(authDir, { recursive: true, force: true });
+    await clearSecretAuthState(ctx.secrets, SECRET_PREFIXES[account]);
+}
+
+/**
+ * Warn when the file-based auth state of `account` from before the
+ * secret store still holds credentials: it is no longer read, so the
+ * account has to be linked again.
+ */
+function warnAboutLegacyAuthDir(ctx: HostContext, account: WhatsAppAccount): void {
+    const directory = path.join(ctx.dataDir, LEGACY_AUTH_SUBDIRS[account]);
+    if (existsSync(path.join(directory, "creds.json"))) {
+        ctx.logger.warn(
+            `whatsapp: ${directory} is no longer read (credentials live in the secret store now) — run "familiar whatsapp ${linkSubcommandFor(account)}" and delete the directory`,
+        );
+    }
 }

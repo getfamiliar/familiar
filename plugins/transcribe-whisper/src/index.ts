@@ -1,9 +1,6 @@
-import { definePlugin } from "@getfamiliar/shared";
+import { definePlugin, SecretNotFoundError } from "@getfamiliar/shared";
 import { buildCommands } from "./Commands.js";
-import { clearApiKey, setApiKey } from "./Whisper.js";
-
-/** Config key of the OpenAI API key the plugin transcribes with. */
-const OPENAI_API_KEY_CONFIG = "inference.apiKeys.openai";
+import { clearApiKeyProvider, OPENAI_KEY_SECRET, setApiKeyProvider } from "./Whisper.js";
 
 /**
  * Re-export the plugin's public library API. Sibling plugins
@@ -14,9 +11,9 @@ const OPENAI_API_KEY_CONFIG = "inference.apiKeys.openai";
  * `"@getfamiliar/plugin-transcribe-whisper": "*"` to its `dependencies`, and npm's
  * workspace resolution does the rest.
  *
- * Note: `setApiKey` is intentionally **not** re-exported. Callers
- * never see Whisper's auth — the plugin owns its own key, populated
- * here in `start(ctx)`.
+ * Note: `setApiKeyProvider` is intentionally **not** re-exported.
+ * Callers never see Whisper's auth — the plugin reads its own key from
+ * the secret store, wired up here in `prepare(ctx)`.
  */
 export { formatTranscribedVoiceMessage, TRANSCRIPTION_HINT } from "./TranscribedMessage.js";
 export { transcribeAudio } from "./Whisper.js";
@@ -29,34 +26,35 @@ export { transcribeAudio } from "./Whisper.js";
  * The CLI subcommand (`familiar transcribe-whisper test <path>`) is
  * a smoke test for the OpenAI API key.
  *
- * The `prepare(ctx)` hook reads the OpenAI key from the host config
- * and installs it into the module-private state in `Whisper.ts`, so
- * sibling plugins call `transcribeAudio(audio, name)` without
- * thinking about authentication. `prepare` runs before any plugin's
- * `start` and before any plugin one-shot CLI command, so the order
- * in `Registry.ts` doesn't matter for siblings that depend on this
- * plugin.
+ * The `prepare(ctx)` hook installs a key source that reads the OpenAI
+ * key from the secret store (`inference/keys/openai`) on every call, so
+ * sibling plugins can transcribe without thinking about authentication
+ * and a changed key applies at once. `prepare` runs before any plugin's
+ * `start` and before any plugin one-shot CLI command.
  *
- * A missing `inference.apiKeys.openai` is **not** fatal at boot —
- * the host stays up and `transcribeAudio` throws a clear
- * "not initialized" error at the first call site. This lets users
- * run the daemon for text-only flows (e.g. telegram without voice)
- * without configuring an OpenAI key.
+ * A missing key is **not** fatal at boot — the host stays up and
+ * `transcribeAudio` throws a clear error naming the secret at the first
+ * call site. This lets users run the daemon for text-only flows (e.g.
+ * telegram without voice) without an OpenAI key.
  */
 export default definePlugin({
     id: "transcribe-whisper",
     host: {
-        restartOnConfigChange: [OPENAI_API_KEY_CONFIG],
+        secrets: [OPENAI_KEY_SECRET],
         prepare: (ctx) => {
-            const key = ctx.config.getString(OPENAI_API_KEY_CONFIG, null);
-            if (key !== null) {
-                setApiKey(key);
-            } else {
-                clearApiKey();
-                ctx.logger.info(
-                    "transcribe-whisper inactive: inference.apiKeys.openai not set in config/config.yml",
-                );
-            }
+            setApiKeyProvider(async () => {
+                try {
+                    return (await ctx.secrets.get(OPENAI_KEY_SECRET)).reveal();
+                } catch (error) {
+                    if (error instanceof SecretNotFoundError) {
+                        return undefined;
+                    }
+                    throw error;
+                }
+            });
+        },
+        stop: async () => {
+            clearApiKeyProvider();
         },
         commands: (ctx) => buildCommands(ctx),
     },

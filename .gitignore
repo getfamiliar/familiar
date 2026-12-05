@@ -5,6 +5,7 @@ build/
 .env
 config/config.yml
 config/mcp.yml
+config/secrets.key
 config/plugins
 data/*
 /workspace/

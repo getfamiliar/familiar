@@ -25,6 +25,8 @@ export interface ConfigToolsDeps {
     readonly log: Logger;
     /** Keeps the agent's one-shot MCP commands alive across tool calls. */
     readonly mcpCommandRunner: McpCommandRunner;
+    /** Reads one secret (`mcp/<id>/<NAME>`); `undefined` when it doesn't exist. */
+    readonly readSecret: (name: string) => Promise<string | undefined>;
 }
 
 /** Tool group every config tool joins (`tools: core + config`). */
@@ -34,11 +36,17 @@ export const CONFIG_TOOL_GROUP = "config";
  * Error for an attempt to write a secret through the agent.
  *
  * @param what Human description of the target (e.g. `config key telegram.botToken`).
+ * @param secretName When the value belongs in the secret store: its name
+ *   there (the user stores it with `familiar secrets set <name>`).
  * @returns The tool error to throw.
  */
-export function secretRefusedError(what: string): ToolError {
+export function secretRefusedError(what: string, secretName?: string): ToolError {
+    const howToEnter =
+        secretName === undefined
+            ? "Ask the user to enter it with `familiar config set` in a terminal (or by editing the file), then call config_reload."
+            : `Ask the user to run \`familiar secrets set ${secretName}\` in a terminal (it applies to the running daemon by itself); never ask for the value in the chat.`;
     return new ToolError(
         "SecretValue",
-        `${what} is a secret; secrets never pass through the agent. Ask the user to enter it with config_ask_secret (when available) or \`familiar config set\` / by editing the file, then call config_reload.`,
+        `${what} is a secret; secrets never pass through the agent. ${howToEnter}`,
     );
 }

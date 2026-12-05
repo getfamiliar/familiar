@@ -3,7 +3,6 @@ import {
     ASSISTANT_AVATAR_CONFIG_KEY,
     findAvatarConfigProblems,
     type Logger,
-    MIN_PROXY_SECRET_LENGTH,
 } from "@getfamiliar/shared";
 import { parse, YAMLParseError } from "yaml";
 import {
@@ -11,6 +10,7 @@ import {
     DEFAULT_KEEP_UNCOMPACTED_BYTES,
 } from "../chat/ChatCompactor.js";
 import { isSafePipRequirement } from "../container-bridge/PythonPackages.js";
+import { UNLOCK_MODES, type UnlockMode } from "../secrets/SecretVault.js";
 import { lintStorageStatic } from "../storage/StorageConfig.js";
 
 /**
@@ -79,11 +79,11 @@ export function lintConfigFile(path: string): ConfigLintResult {
 
     requireString(config, "core.postgresPassword", errors);
     requireString(config, "core.defaultChatChannel", errors);
-    const defaultProvider = requireString(config, "inference.defaultProvider", errors);
+    requireString(config, "inference.defaultProvider", errors);
     requireString(config, "inference.defaultModel", errors);
-    lintInferenceProviders(config, defaultProvider, errors);
+    lintMovedSecrets(config, errors);
     lintInferenceAliases(config, errors);
-    lintInferenceConcurrency(config, errors, warnings);
+    lintInferenceConcurrency(config, errors);
 
     optionalPositiveInt(config, "core.logRetentionDays", warnings);
     optionalPositiveInt(config, "core.fileReadRetentionDays", warnings);
@@ -95,7 +95,6 @@ export function lintConfigFile(path: string): ConfigLintResult {
     optionalString(config, "core.defaultCalendar", warnings);
     optionalString(config, "core.assistantName", warnings);
     lintAssistantAvatar(config, warnings);
-    optionalBastionToken(config, "core.bastionToken", errors);
     optionalStringOrStringList(config, "core.writablePaths", warnings);
     optionalPipRequirements(config, "python.packages", errors);
     optionalNonNegativeInt(config, "inference.maxRetries", warnings);
@@ -110,6 +109,8 @@ export function lintConfigFile(path: string): ConfigLintResult {
     );
     lintChatCompaction(config, errors);
     lintWebServer(config, errors, warnings);
+    lintSecrets(config, errors);
+    optionalPositiveInt(config, "secrets.accessLogRetentionDays", warnings);
     // Storage is a core group like `inference`; plugin-aware checks
     // (unknown `plugin:`) need the loaded providers and run separately.
     for (const finding of lintStorageStatic(config.storage)) {
@@ -125,45 +126,36 @@ export function lintConfigFile(path: string): ConfigLintResult {
 }
 
 /**
- * Validate the structural shape of `inference.apiKeys` plus the
- * cross-cutting `defaultProvider` invariant. Each entry must be a
- * non-empty string (provider key → api key), and `defaultProvider` has
- * to name one of them.
+ * Report credentials that moved to the secret store but are still in
+ * `config.yml`. There is no automatic migration: each message names the
+ * `familiar secrets set` command to run before deleting the key here.
  *
- * Whether each key resolves to a *known* provider (present in the
- * models.dev catalogue or declared by a plugin) is not checked here —
- * that requires the metadata catalogue + plugin descriptors, so it lives
- * in {@link import("../models/ProviderResolution.js").validateConfiguredProviders},
- * run at daemon start and by `config lint`.
+ * @param root Parsed config root.
+ * @param errors Error sink.
  */
-function lintInferenceProviders(
-    root: Record<string, unknown>,
-    defaultProvider: string | undefined,
-    errors: string[],
-): void {
+function lintMovedSecrets(root: Record<string, unknown>, errors: string[]): void {
     const apiKeys = readPath(root, "inference.apiKeys");
-
-    const apiKeyIds = new Set<string>();
     if (apiKeys !== undefined) {
-        if (!isPlainObject(apiKeys)) {
-            errors.push(`inference.apiKeys must be a mapping (got ${describe(apiKeys)}).`);
-        } else {
-            for (const [id, value] of Object.entries(apiKeys)) {
-                if (typeof value !== "string" || value.length === 0) {
-                    errors.push(
-                        `inference.apiKeys.${id}: must be a non-empty string (got ${describe(value)}).`,
-                    );
-                    continue;
-                }
-                apiKeyIds.add(id);
+        const ids = isPlainObject(apiKeys) ? Object.keys(apiKeys) : [];
+        const commands = ids.map((id) => `"familiar secrets set inference/keys/${id}"`).join(", ");
+        errors.push(
+            `inference.apiKeys moved to the secret store — store each key (${commands || '"familiar secrets set inference/keys/<provider>"'}), then delete inference.apiKeys from config.yml.`,
+        );
+    }
+    if (readPath(root, "core.bastionToken") !== undefined) {
+        errors.push(
+            "core.bastionToken is no longer supported (the bastion token is random per start) — delete it from config.yml.",
+        );
+    }
+    const proxies = readPath(root, "webserver.auth.trustedProxies");
+    if (isPlainObject(proxies)) {
+        for (const [name, proxy] of Object.entries(proxies)) {
+            if (isPlainObject(proxy) && proxy.secret !== undefined) {
+                errors.push(
+                    `webserver.auth.trustedProxies.${name}.secret moved to the secret store — run "familiar secrets set webserver/trusted-proxies/${name}", then delete the secret key from config.yml.`,
+                );
             }
         }
-    }
-
-    if (defaultProvider !== undefined && !apiKeyIds.has(defaultProvider)) {
-        errors.push(
-            `inference.defaultProvider "${defaultProvider}" must match an inference.apiKeys.* entry (with a key set).`,
-        );
     }
 }
 
@@ -171,19 +163,14 @@ function lintInferenceProviders(
  * Validate the optional `inference.concurrency` map (limit key →
  * maximum concurrent model requests). A key is a provider id
  * (`deepseek`) or a provider-prefixed model id
- * (`deepseek/deepseek-v4-pro`); values must be positive integers. A key
- * whose provider has no `inference.apiKeys` entry is only a warning —
- * the limit simply never applies.
+ * (`deepseek/deepseek-v4-pro`); values must be positive integers. Whether
+ * the provider has a key isn't checked here (keys live in the secret
+ * store); a limit for a provider without one simply never applies.
  *
  * @param root The parsed config root.
  * @param errors Collector for error messages.
- * @param warnings Collector for warning messages.
  */
-function lintInferenceConcurrency(
-    root: Record<string, unknown>,
-    errors: string[],
-    warnings: string[],
-): void {
+function lintInferenceConcurrency(root: Record<string, unknown>, errors: string[]): void {
     const concurrency = readPath(root, "inference.concurrency");
     if (concurrency === undefined || concurrency === null) {
         return;
@@ -192,19 +179,10 @@ function lintInferenceConcurrency(
         errors.push(`inference.concurrency must be a mapping (got ${describe(concurrency)}).`);
         return;
     }
-    const apiKeys = readPath(root, "inference.apiKeys");
-    const providerIds = new Set(isPlainObject(apiKeys) ? Object.keys(apiKeys) : []);
     for (const [key, value] of Object.entries(concurrency)) {
         if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
             errors.push(
                 `inference.concurrency."${key}": must be a positive integer (got ${describe(value)}).`,
-            );
-            continue;
-        }
-        const provider = key.split("/", 1)[0];
-        if (!providerIds.has(provider)) {
-            warnings.push(
-                `inference.concurrency."${key}": provider "${provider}" has no inference.apiKeys entry, so this limit never applies.`,
             );
         }
     }
@@ -353,6 +331,26 @@ function optionalBool(root: Record<string, unknown>, path: string, warnings: str
 }
 
 /**
+ * Validate the `secrets` group: `unlock` must be a known mode, `provider`
+ * a non-empty string. Both are optional (defaults `auto` / `builtin`).
+ *
+ * @param root Parsed config root.
+ * @param errors Error sink.
+ */
+function lintSecrets(root: Record<string, unknown>, errors: string[]): void {
+    const unlock = readPath(root, "secrets.unlock");
+    if (unlock !== undefined && !UNLOCK_MODES.includes(unlock as UnlockMode)) {
+        errors.push(
+            `secrets.unlock must be one of ${UNLOCK_MODES.join(", ")} (got ${describe(unlock)}).`,
+        );
+    }
+    const provider = readPath(root, "secrets.provider");
+    if (provider !== undefined && (typeof provider !== "string" || provider.trim() === "")) {
+        errors.push(`secrets.provider must be a non-empty string (got ${describe(provider)}).`);
+    }
+}
+
+/**
  * Validate `core.logSystemPrompt`. Accepts `false`, `true`, `"full"`,
  * or `"non-static"`. `true` is an alias for `"full"`; both stamp the
  * resolved system prompt verbatim onto `agentruns.system_prompt`.
@@ -472,8 +470,8 @@ function lintWebServer(root: Record<string, unknown>, errors: string[], warnings
 /**
  * Validate `webserver.auth`. An enabled webserver without allowed users
  * is an error: it refuses to start rather than run open. Every
- * `trustedProxies.<name>` entry needs a `userHeader` and a `secret` of at
- * least {@link MIN_PROXY_SECRET_LENGTH} characters.
+ * `trustedProxies.<name>` entry needs a `userHeader`; its shared secret
+ * lives in the secret store (`webserver/trusted-proxies/<name>`).
  *
  * @param auth Raw `webserver.auth` value.
  * @param isEnabled Whether `webserver.enabled` is true.
@@ -511,9 +509,7 @@ function lintWebAuth(auth: unknown, isEnabled: boolean, errors: string[]): void 
     for (const [name, entry] of Object.entries(proxies)) {
         const key = `webserver.auth.trustedProxies.${name}`;
         if (!isPlainObject(entry)) {
-            errors.push(
-                `${key} must be a mapping with userHeader and secret (got ${describe(entry)}).`,
-            );
+            errors.push(`${key} must be a mapping with userHeader (got ${describe(entry)}).`);
             continue;
         }
         if (typeof entry.userHeader !== "string" || entry.userHeader.trim() === "") {
@@ -534,37 +530,6 @@ function lintWebAuth(auth: unknown, isEnabled: boolean, errors: string[]): void 
                 `${key}.hasBuiltInAuth must be true or false (got ${describe(entry.hasBuiltInAuth)}).`,
             );
         }
-        if (typeof entry.secret !== "string" || entry.secret.length < MIN_PROXY_SECRET_LENGTH) {
-            errors.push(
-                `${key}.secret must be a string of at least ${MIN_PROXY_SECRET_LENGTH} characters — set it with \`familiar config set ${key}.secret\`.`,
-            );
-        }
-    }
-}
-
-/** Minimum length of an operator-pinned `core.bastionToken`. */
-const MIN_BASTION_TOKEN_LENGTH = 32;
-
-/**
- * Validate an optional operator-pinned bastion token. When present it
- * must be a string of at least {@link MIN_BASTION_TOKEN_LENGTH}
- * characters — it is the only thing standing between the LAN and the
- * bastion's credential-injecting routes, so a weak value is an error,
- * not a warning. Absent means the daemon generates a random one.
- *
- * @param root Parsed config root.
- * @param path Dotted path of the token.
- * @param errors Error sink.
- */
-function optionalBastionToken(root: Record<string, unknown>, path: string, errors: string[]): void {
-    const value = readPath(root, path);
-    if (value === undefined) {
-        return;
-    }
-    if (typeof value !== "string" || value.length < MIN_BASTION_TOKEN_LENGTH) {
-        errors.push(
-            `${path} must be a string of at least ${MIN_BASTION_TOKEN_LENGTH} characters, or omitted to generate a random token on each start (got ${typeof value === "string" ? `${value.length} characters` : describe(value)}).`,
-        );
     }
 }
 

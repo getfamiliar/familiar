@@ -16,6 +16,38 @@ export interface GraphFetchOptions {
     /** `redirect` mode for fetch (default "follow"). */
     readonly redirect?: RequestRedirect;
     readonly signal?: AbortSignal;
+    /**
+     * Per-attempt time limit in ms. Defaults to {@link GRAPH_REQUEST_TIMEOUT_MS};
+     * `null` disables it. Streamed bodies default to `null` — an upload's
+     * duration depends on its size, the caller bounds it per chunk.
+     */
+    readonly timeoutMs?: number | null;
+    /**
+     * Read the whole response body inside the time limit and hand back a
+     * buffered copy (default `false`: the limit ends with the response
+     * headers, so streamed downloads of large files are not cut off).
+     * JSON callers set it, otherwise a body that stalls mid-transfer
+     * would park them forever.
+     */
+    readonly isBodyInTimeout?: boolean;
+}
+
+/** Statuses whose `Response` must not carry a body. */
+const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+
+/** Default per-attempt limit for a Graph call (token + request, optionally the body). */
+export const GRAPH_REQUEST_TIMEOUT_MS = 60_000;
+
+/**
+ * Thrown when a Graph call or its token refresh did not finish within
+ * its time limit. Not a {@link GraphError}: no status, never retried
+ * inline — the poll loops treat it as a failed poll and back off.
+ */
+export class GraphTimeoutError extends Error {
+    constructor(what: string, timeoutMs: number) {
+        super(`${what} timed out after ${Math.round(timeoutMs / 1000)}s`);
+        this.name = "GraphTimeoutError";
+    }
 }
 
 /** Statuses that mean "try again later" and are safe to retry for any method. */
@@ -34,12 +66,18 @@ const MAX_RETRY_DELAY_MS = 60_000;
  * retried when they are not streams — callers streaming a body must
  * handle retries themselves (the chunked upload does).
  *
+ * Every attempt runs under a time limit ({@link GraphFetchOptions.timeoutMs},
+ * covering the token refresh, the request and — with `isBodyInTimeout` —
+ * the body), so a stalled socket or token endpoint can never park a
+ * caller forever.
+ *
  * @param tokenProvider - Supplies the bearer token.
  * @param method - HTTP method.
  * @param url - Absolute URL.
  * @param options - See {@link GraphFetchOptions}.
  * @returns The (ok or accepted) response; the body is not consumed.
  * @throws GraphError on any other non-2xx status (after retries).
+ * @throws GraphTimeoutError when an attempt exceeds its time limit.
  */
 export async function graphFetch(
     tokenProvider: TokenProvider,
@@ -48,30 +86,14 @@ export async function graphFetch(
     options: GraphFetchOptions = {},
 ): Promise<Response> {
     const isStreamBody = options.body instanceof ReadableStream;
+    const timeoutMs =
+        options.timeoutMs === undefined
+            ? isStreamBody
+                ? null
+                : GRAPH_REQUEST_TIMEOUT_MS
+            : options.timeoutMs;
     for (let attempt = 0; ; attempt++) {
-        const headers: Record<string, string> = {
-            Accept: "application/json",
-            ...(options.headers ?? {}),
-        };
-        if (options.authenticate !== false) {
-            headers.Authorization = `Bearer ${await tokenProvider()}`;
-        }
-        let body: BodyInit | undefined = options.body;
-        if (options.jsonBody !== undefined) {
-            headers["Content-Type"] = "application/json";
-            body = JSON.stringify(options.jsonBody);
-        }
-        const init: RequestInit & { duplex?: "half" } = {
-            method,
-            headers,
-            body,
-            redirect: options.redirect ?? "follow",
-            signal: options.signal,
-        };
-        if (isStreamBody) {
-            init.duplex = "half";
-        }
-        const response = await fetch(url, init);
+        const response = await fetchOnce(tokenProvider, method, url, options, timeoutMs);
         if (response.ok || options.acceptStatuses?.includes(response.status)) {
             return response;
         }
@@ -83,6 +105,138 @@ export async function graphFetch(
         const text = await response.text().catch(() => "");
         throw new GraphError(response.status, url, text);
     }
+}
+
+/**
+ * One attempt of {@link graphFetch}: token, request and — with
+ * `isBodyInTimeout` — the buffered body, all under one time limit.
+ *
+ * @returns The response (buffered when `isBodyInTimeout` is set).
+ * @throws GraphTimeoutError when the limit is hit; the caller's abort reason when `options.signal` aborts.
+ */
+async function fetchOnce(
+    tokenProvider: TokenProvider,
+    method: string,
+    url: string,
+    options: GraphFetchOptions,
+    timeoutMs: number | null,
+): Promise<Response> {
+    const timeoutController = new AbortController();
+    const timer =
+        timeoutMs === null
+            ? undefined
+            : setTimeout(
+                  () =>
+                      timeoutController.abort(
+                          new GraphTimeoutError(
+                              `Graph ${method} ${describeGraphUrl(url)}`,
+                              timeoutMs,
+                          ),
+                      ),
+                  timeoutMs,
+              );
+    timer?.unref();
+    const signal =
+        options.signal === undefined
+            ? timeoutController.signal
+            : AbortSignal.any([timeoutController.signal, options.signal]);
+    try {
+        const headers: Record<string, string> = {
+            Accept: "application/json",
+            ...(options.headers ?? {}),
+        };
+        if (options.authenticate !== false) {
+            headers.Authorization = `Bearer ${await withAbort(
+                tokenProvider(),
+                timeoutController.signal,
+                () =>
+                    timeoutMs === null
+                        ? new Error("Graph token refresh aborted")
+                        : new GraphTimeoutError("Graph token refresh", timeoutMs),
+            )}`;
+        }
+        let body: BodyInit | undefined = options.body;
+        if (options.jsonBody !== undefined) {
+            headers["Content-Type"] = "application/json";
+            body = JSON.stringify(options.jsonBody);
+        }
+        const init: RequestInit & { duplex?: "half" } = {
+            method,
+            headers,
+            body,
+            redirect: options.redirect ?? "follow",
+            signal,
+        };
+        if (options.body instanceof ReadableStream) {
+            init.duplex = "half";
+        }
+        const response = await fetch(url, init);
+        if (options.isBodyInTimeout !== true) {
+            return response;
+        }
+        const buffered = await response.arrayBuffer();
+        return new Response(NULL_BODY_STATUSES.has(response.status) ? null : buffered, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+        });
+    } catch (err) {
+        if (err instanceof GraphTimeoutError) {
+            throw err;
+        }
+        // fetch / body reads reject with an AbortError wrapper on some
+        // runtimes; surface our own timeout reason instead.
+        if (timeoutController.signal.aborted && timeoutController.signal.reason instanceof Error) {
+            throw timeoutController.signal.reason;
+        }
+        throw err;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
+ * Race `promise` against `signal`: rejects with `makeError()` as soon as
+ * the signal aborts. The underlying promise keeps running (a token
+ * provider can't be cancelled); its eventual outcome is ignored.
+ *
+ * @returns The promise's value when it settles first.
+ * @throws The promise's error, or `makeError()` on abort.
+ */
+function withAbort<T>(
+    promise: Promise<T>,
+    signal: AbortSignal,
+    makeError: () => Error,
+): Promise<T> {
+    if (signal.aborted) {
+        promise.catch(() => undefined);
+        return Promise.reject(makeError());
+    }
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(makeError());
+        signal.addEventListener("abort", onAbort, { once: true });
+        promise.then(
+            (value) => {
+                signal.removeEventListener("abort", onAbort);
+                resolve(value);
+            },
+            (err: unknown) => {
+                signal.removeEventListener("abort", onAbort);
+                reject(err);
+            },
+        );
+    });
+}
+
+/**
+ * Shorten a Graph URL for log lines: origin + path, no query (delta
+ * links carry kilobyte-long `$deltatoken`s).
+ *
+ * @returns The URL without its query string.
+ */
+export function describeGraphUrl(url: string): string {
+    const queryStart = url.indexOf("?");
+    return queryStart === -1 ? url : `${url.slice(0, queryStart)}?…`;
 }
 
 /**

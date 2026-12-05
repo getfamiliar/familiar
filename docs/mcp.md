@@ -146,13 +146,15 @@ Each element of the `env` array is a mapping with these fields:
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `name` | string | yes | Environment-variable name. |
-| `value` | string | yes | The value injected into the container. |
-| `is_secret` | boolean | no | Marks the value as sensitive: the agent's `mcp_*` tools mask it and refuse to write it (names containing `KEY`/`TOKEN`/`PASSWORD`/`SECRET` count as secret anyway). `mcp_execute_bash_command` masks the value in command output; log masking is not implemented yet. |
+| `value` | string | yes | The value injected into the container. Empty (`""`) for a secret: its value lives in the secret store. |
+| `is_secret` | boolean | no | Marks the variable as a secret (names containing `KEY`/`TOKEN`/`PASSWORD`/`SECRET` count as secret anyway). Its value is the secret `mcp/<id>/<name>` — store it with `familiar secrets set mcp/<id>/<name>`; a value left in `mcp.yml` is ignored and reported as a lint warning (not an error, so the CLI keeps working to fix it). The agent's `mcp_*` tools refuse to write it, and `mcp_execute_bash_command` masks it in command output. |
 | `example` | string | no | Placeholder shown by the (future) "add MCP" CLI. |
 | `description` | string | no | Human-facing help string. |
 
 The `secrets` and `parameters` blocks from registry `server.yaml` files are deliberately collapsed
 into this single `env` array so that npm/pypi/external entries use the same shape.
+
+The host fills in the secret values right before it starts a container and passes every env var to docker through the docker CLI's environment (`-e NAME` without a value), so no value appears on a process list. A missing secret is logged with the command to store it; the server then starts with an empty value. `familiar secrets set mcp/<id>/<name>` rebuilds the running server at once.
 
 ### `network` block
 
@@ -192,9 +194,9 @@ Runs already in progress keep the tool set they started with; new tools appear f
 
 Any run can search the registries with `mcp_registry_search` and describe one server with `mcp_registry_details` (both level `default`, tool group `config`) — the same output as `familiar tools search-mcp` / `familiar tools mcp-details`, see "Searching the registries" below. The `configuration` skill (`skills/configuration/mcp.md`) explains where a server keeps its state (persistent `/work` for npm/pypi, named volumes for Docker images) and walks the agent through purpose, search, details, fit check (auth, Docker daemon, proportionate credentials, setup commands) and a tool-gating proposal before `mcp_add`. Privileged runs can edit `mcp.yml` themselves (tool group `config`): `mcp_list` (entries as on disk, secret env values masked, with `pending-add` / `pending-change` / `pending-remove` status), `mcp_add` (writes one complete entry; it does not search any registry — use `mcp_registry_search` first), `mcp_remove`, and `mcp_set_env` (sets or adds one env var). None of them applies anything — the agent calls `config_reload` after its edits.
 
-`mcp_execute_bash_command` (privileged, group `config`) is the agent's `familiar tools call-mcp`: `{id, args}` runs the entry's container one-shot (same image, env, mounts and mcp.yml `args:`, read from the file as on disk, so it works before `config_reload`) with `args` appended — no shell, one array item per argument. It returns `{callId, running, exitCode, output, outputTruncated, timedOut}`, where `output` is stdout+stderr new since the last read. A command that is still running after `waitSeconds` (default 20, max 120) returns its output so far and keeps running — the case of a device-code login waiting for the user. The agent then polls with `{callId}` or kills it with `{callId, stop: true}`. The container is named `familiar-mcp-exec-<id>-<callId>`, is killed after 15 minutes and on daemon shutdown, and output beyond 1 MB that nobody has read is dropped from the front (`outputTruncated`). **Every configured secret value is masked in the output** (`***`): all `config.yml` values at or below a secret key and all secret `mcp.yml` env values, including their URL-encoded and JSON-escaped forms; values shorter than 4 characters are left alone. The secrets are read fresh on every poll, and while the command runs, a possible secret prefix at the end of the output is held back until the next read.
+`mcp_execute_bash_command` (privileged, group `config`) is the agent's `familiar tools call-mcp`: `{id, args}` runs the entry's container one-shot (same image, env, mounts and mcp.yml `args:`, read from the file as on disk, so it works before `config_reload`) with `args` appended — no shell, one array item per argument. It returns `{callId, running, exitCode, output, outputTruncated, timedOut}`, where `output` is stdout+stderr new since the last read. A command that is still running after `waitSeconds` (default 20, max 120) returns its output so far and keeps running — the case of a device-code login waiting for the user. The agent then polls with `{callId}` or kills it with `{callId, stop: true}`. The container is named `familiar-mcp-exec-<id>-<callId>`, is killed after 15 minutes and on daemon shutdown, and output beyond 1 MB that nobody has read is dropped from the front (`outputTruncated`). **Every configured secret value is masked in the output** (`***`): all `config.yml` values at or below a secret key and the entry's secret env values from the secret store, including their URL-encoded and JSON-escaped forms; values shorter than 4 characters are left alone. The secrets are read fresh on every poll, and while the command runs, a possible secret prefix at the end of the output is held back until the next read.
 
-**Secrets never pass through the agent.** An env var is a secret when it has `is_secret: true` or its name contains `KEY`, `TOKEN`, `PASSWORD` or `SECRET` (case-insensitive). `mcp_list` masks such values (`"***set***"` / `null`), `mcp_add` only accepts them empty and reports them as still to be entered, and `mcp_set_env` refuses them. The user enters secret values directly (by editing `mcp.yml`, or later through a dedicated secret prompt).
+**Secrets never pass through the agent.** An env var is a secret when it has `is_secret: true` or its name contains `KEY`, `TOKEN`, `PASSWORD` or `SECRET` (case-insensitive). `mcp_list` masks such values (`"***set***"` / `null`), `mcp_add` only accepts them empty and reports them as still to be entered, and `mcp_set_env` refuses them. The user stores secret values in a terminal with `familiar secrets set mcp/<id>/<name>`; the tools' errors and `mcp_add`'s result name these commands. `mcp_execute_bash_command` refuses to start while a secret of the entry is missing.
 
 ## How handlers use MCP tools
 
@@ -487,9 +489,8 @@ atlassian:
   an MCP child's own stdout/stderr while it is alive: `docker logs familiar-mcp-<id>`.
 - **Container naming.** Every MCP runs as `familiar-mcp-<id>`. Ids must match `^[a-z][a-z0-9]*$`.
 - **Multi-provider LLM URLs.** The bastion also handles `${BASTION_URL}/llm/<provider>/v1/*` for
-  inference. Add more providers by adding their key under `inference.apiKeys.<provider>` in
-  `config.yml`; common providers (featherless, groq, openai, anthropic, deepseek) ship with a
-  built-in upstream URL, others need an `inference.baseUrls.<provider>` override.
+  inference. Add a provider by storing its key with `familiar secrets set inference/keys/<provider>`;
+  the provider's upstream comes from the models.dev catalogue or a plugin descriptor.
 
 ## Future
 

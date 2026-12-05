@@ -25,7 +25,7 @@ export function buildVoiceController(
     page: PageAssetHandler,
 ): Hono<WebUiEnv> {
     const app = new Hono<WebUiEnv>();
-    app.get("/api/status", (c) => c.json(service().status(c.get("isHttps"))));
+    app.get("/api/status", async (c) => c.json(await service().status(c.get("isHttps"))));
     app.get("/page/*", (c) => page.handle(c));
     return app;
 }

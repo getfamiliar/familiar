@@ -50,16 +50,6 @@ core:
   #   skinColor: Light
   #   backgroundColor: "#65c9ff"
 
-  # Shared secret every request to the host bastion (LLM proxy, MCP
-  # gateway, plugin tools) must carry in the `x-familiar-bastion-token`
-  # header. The bastion listens on 0.0.0.0, so without it anything on
-  # the LAN or any local container could use your API keys and tools.
-  # Optional; when omitted the daemon generates a random token on every
-  # start. Either way it is written to `tmp/.bastion-token` (mode 0600)
-  # for the CLI. Pin it only if you need a stable value, e.g. for
-  # debugging with curl. Must be at least 32 characters.
-  # bastionToken: <output of `openssl rand -base64 32`>
-
   # Number of rolled-over log files kept beyond the active one.
   # Optional; falls back to 7 when omitted.
   logRetentionDays: 7
@@ -170,17 +160,32 @@ core:
 #     users: [you@example.com]   # required: logins allowed in (e.g. your Tailscale login)
 #     sessionDays: 30            # lifetime of a session from `familiar web login`
 #     # A reverse proxy in front that does the authentication (Authelia, oauth2-proxy, …).
-#     # It must send X-Familiar-Proxy-Secret; set the secret with
-#     # `familiar config set webserver.auth.trustedProxies.authelia.secret`.
+#     # It must send X-Familiar-Proxy-Secret; store the secret with
+#     # `familiar secrets set webserver/trusted-proxies/authelia`.
 #     trustedProxies:
 #       authelia:
 #         userHeader: Remote-User
 #         publicUrl: https://familiar.example.com   # optional: where browsers reach it
 #         hasBuiltInAuth: true                      # proxy signs users in itself: no login link for publicUrl
 
+# Encrypted secret store (API keys, tokens, logins), managed with
+# `familiar secrets …` — see docs/secrets.md. Both keys are optional.
+# secrets:
+#   # How the daemon gets the data key at start:
+#   #   auto   — never asks; sealed with systemd-creds (TPM, else host key),
+#   #            last resort the unprotected key file config/secrets.key
+#   #   reboot — asks for a passphrase once after every system restart
+#   #            (`familiar secrets unlock`); everything waits until then
+#   #   none   — key file config/secrets.key, no protection at rest
+#   # Changing the mode later also needs `familiar secrets rewrap`.
+#   unlock: auto
+#   provider: builtin
+#   accessLogRetentionDays: 90   # days the secret access log is kept
+
 inference:
   # Provider key used when a handler does not put a provider prefix on
-  # its `model` frontmatter field. Must match an entry under `apiKeys`.
+  # its `model` frontmatter field. Needs a key in the secret store
+  # (`familiar secrets set inference/keys/<provider>`).
   defaultProvider: featherless
 
   # Default model used when a handler omits `model` from its
@@ -243,27 +248,17 @@ inference:
   # value falls back to 0.70.
   # outputFallbackPercentage: 0.70
 
-  # API keys, one entry per provider you want to use. The map KEY is
-  # the provider key — it must match a provider id in the models.dev
-  # catalogue (https://models.dev/api.json), e.g. openai, anthropic,
-  # google, xai, groq, deepseek, mistral — OR a provider key declared
-  # by an installed plugin (e.g. `featherless`, provided by the
-  # featherless plugin). The key is also the URL segment the bastion
-  # mounts at /llm/<key>/ and the prefix handlers use on the `model`
-  # field. Each provider's npm package + upstream endpoint come from
-  # model metadata.
-  # (Note: use `xai`, not `grok` — that's the models.dev provider id.)
-  # `./cli.sh config lint` rejects keys that don't resolve to a known
-  # provider.
-  apiKeys:
-    openai: REPLACE_ME              # also read by transcribe-whisper
-    # anthropic: REPLACE_ME
-    # google: REPLACE_ME
-    # xai: REPLACE_ME                 # xAI Grok
-    # groq: REPLACE_ME
-    # deepseek: REPLACE_ME
-    # mistral: REPLACE_ME
-    # featherless: REPLACE_ME
+  # API keys are NOT configured here: they live in the encrypted secret
+  # store, one secret per provider at `inference/keys/<provider>`:
+  #   familiar secrets set inference/keys/openai      # also used by transcribe-whisper and gpt-voice
+  #   familiar secrets set inference/keys/featherless
+  # The provider id must match a provider in the models.dev catalogue
+  # (https://models.dev/api.json), e.g. openai, anthropic, google, xai
+  # (not `grok`), groq, deepseek, mistral — OR a provider declared by an
+  # installed plugin (e.g. `featherless`). It is also the URL segment the
+  # bastion mounts at /llm/<id>/ and the prefix handlers use on `model`.
+  # The daemon refuses to start when a stored provider doesn't resolve or
+  # `defaultProvider` has no key.
 
   # When true, raw HTTP request/response bodies for every
   # `/llm/<provider>/*` call are written to `tmp/llm-debug/`
@@ -365,12 +360,12 @@ inference:
 #     random: 1                         # anything else, at random
 #     lockDays: 7                       # a dreamed file isn't picked again for this long
 
-# Telegram plugin. botToken comes from BotFather (/newbot). Leave the
-# user id null on first boot — the bot enters discovery mode and
-# replies with the numeric id of any sender, which you paste back
-# here and restart.
+# Telegram plugin. The bot token comes from BotFather (/newbot) and goes
+# into the secret store: `familiar secrets set telegram/bot-token`. Leave
+# the user id null on first boot — the bot enters discovery mode and
+# replies with the numeric id of any sender, which you paste back here
+# and reload.
 # telegram:
-#   botToken: ""
 #   authorizedUserId: null
 
 # WhatsApp plugin. Two accounts can be linked independently:
@@ -446,13 +441,15 @@ inference:
 #     mailboxes: []          # empty = every logged-in account's primary inbox
 #     pollingInterval: 15    # minutes between polls
 #     pollingBackoff: 1      # minutes; base of exponential backoff on poll errors
+#     reconcileInterval: 0   # minutes between inbox scans for mails the delta stream missed; 0 = off (heavy on full inboxes)
+#     reconcileLookbackHours: 24  # received-time window a reconciliation scan checks
 #   calendar:
 #     enabled: true          # master switch; false disables polling + the ms365 cal_* provider
 #     calendars: []          # empty = primary calendar only; otherwise list of calendar display names to subscribe to
 #     defaultReminderMinutesBeforeStart: 15
 #     pollingInterval: 15    # minutes between delta polls
 #     pollingBackoff: 1      # minutes; base of exponential backoff on poll errors
-#     refreshCron: "every sunday at 03:00"  # full re-walk via scan-generation tag (drops stale rows)
+#     refreshCron: "every day at 03:00"  # full re-walk via scan-generation tag (drops stale rows, fixes missed changes)
 #     lookbackDays: 365      # delta window: how far back to surface events
 #     lookaheadDays: 730     # delta window: how far ahead to surface events
 #   storage:
@@ -482,4 +479,4 @@ inference:
 # plugins/tailscale/README.md.
 # tailscale:
 #   hostname: familiar          # device name → https://familiar.<tailnet>.ts.net
-#   # authKey: set with `familiar config set tailscale.authKey` (optional, unattended first login)
+#   # auth key (optional, unattended first login): `familiar secrets set tailscale/auth-key`

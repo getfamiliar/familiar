@@ -1,15 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { parse } from "yaml";
-import { isSecretConfigKey, isSecretMcpEnv } from "./SecretKeys.js";
 
 /**
- * Masking of configured secret *values* in free-form command output.
- *
- * {@link maskSecrets} (`SecretKeys.ts`) masks by key, which works for
- * structured config. Output of a command run on the agent's behalf
- * (`mcp_execute_bash_command`) has no keys, so here every secret value
- * from `config.yml` and `mcp.yml` is searched for literally and
- * replaced by {@link MASKED_OUTPUT_SECRET}.
+ * Masking of secret *values* in free-form command output. Output of a
+ * command run on the agent's behalf (`mcp_execute_bash_command`) has no
+ * keys, so every secret value it could contain — the Postgres password
+ * and the secret-store values handed to the command — is searched for
+ * literally and replaced by {@link MASKED_OUTPUT_SECRET}.
  */
 
 /** Replacement for a secret value found in command output. */
@@ -23,39 +20,19 @@ export const MASKED_OUTPUT_SECRET = "***";
 export const MIN_MASKED_SECRET_LENGTH = 4;
 
 /**
- * Collect every secret value configured in `config.yml` (leaves at or
- * below a secret path, see `isSecretConfigKey`) and `mcp.yml` (secret
- * env values of all entries, see `isSecretMcpEnv`). Reads both files
- * fresh, so a secret the user has just entered is covered. Missing
- * files contribute nothing.
+ * Collect the secret values configured in files: the Postgres password
+ * from `config.yml` (the only secret left there). Reads the file fresh.
+ * The secret store's values a command received are added by the caller.
  *
  * @param configFile Absolute path of `config.yml`.
- * @param mcpConfigFile Absolute path of `mcp.yml`.
  * @returns The distinct secret values with at least {@link MIN_MASKED_SECRET_LENGTH} characters.
- * @throws Error when a file exists but does not parse — the caller must not release unmasked output then.
+ * @throws Error when the file exists but does not parse — the caller must not release unmasked output then.
  */
-export function collectConfiguredSecrets(configFile: string, mcpConfigFile: string): string[] {
+export function collectConfiguredSecrets(configFile: string): string[] {
     const secrets = new Set<string>();
-    collectConfigLeaves(readYaml(configFile), "", false, secrets);
-    const mcpRoot = readYaml(mcpConfigFile);
-    if (mcpRoot !== null && typeof mcpRoot === "object" && !Array.isArray(mcpRoot)) {
-        for (const entry of Object.values(mcpRoot as Record<string, unknown>)) {
-            const envItems = (entry as { env?: unknown } | null)?.env;
-            if (!Array.isArray(envItems)) {
-                continue;
-            }
-            for (const item of envItems) {
-                const env = item as { name?: unknown; value?: unknown; is_secret?: unknown } | null;
-                if (
-                    typeof env?.name !== "string" ||
-                    !isSecretMcpEnv({ name: env.name, is_secret: env.is_secret })
-                ) {
-                    continue;
-                }
-                addSecret(env.value, secrets);
-            }
-        }
-    }
+    const root = readYaml(configFile);
+    const core = (root as { core?: { postgresPassword?: unknown } } | null)?.core;
+    addSecret(core?.postgresPassword, secrets);
     return [...secrets];
 }
 
@@ -143,39 +120,6 @@ function secretPatterns(secrets: readonly string[]): string[] {
         patterns.add(JSON.stringify(secret).slice(1, -1));
     }
     return [...patterns].sort((a, b) => b.length - a.length);
-}
-
-/**
- * Walk a parsed `config.yml` subtree and add every scalar leaf at or
- * below a secret path.
- *
- * @param value The subtree.
- * @param path Dotted path of `value` (empty for the root).
- * @param isUnderSecret Whether an ancestor path is already secret.
- * @param secrets Collector.
- */
-function collectConfigLeaves(
-    value: unknown,
-    path: string,
-    isUnderSecret: boolean,
-    secrets: Set<string>,
-): void {
-    const isSecret = isUnderSecret || (path.length > 0 && isSecretConfigKey(path));
-    if (Array.isArray(value)) {
-        for (const item of value) {
-            collectConfigLeaves(item, path, isSecret, secrets);
-        }
-        return;
-    }
-    if (value !== null && typeof value === "object") {
-        for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-            collectConfigLeaves(child, path.length > 0 ? `${path}.${key}` : key, isSecret, secrets);
-        }
-        return;
-    }
-    if (isSecret) {
-        addSecret(value, secrets);
-    }
 }
 
 /**

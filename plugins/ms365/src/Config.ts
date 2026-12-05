@@ -1,6 +1,6 @@
 import type { HostContext } from "@getfamiliar/shared";
 import { type AppRegistration, DEFAULT_APP } from "./auth/AppRegistration.js";
-import { LoginStore, loginDirectory } from "./auth/LoginStore.js";
+import { LoginStore } from "./auth/LoginStore.js";
 
 /**
  * Auth options shared across every Microsoft 365 feature in this
@@ -61,19 +61,33 @@ export interface Ms365MailConfig {
     readonly pollingIntervalMinutes: number;
     /** Base (minutes) for the exponential-backoff schedule on poll errors. */
     readonly pollingBackoffMinutes: number;
+    /**
+     * Minutes between inbox reconciliation scans; `0` (default) → off.
+     * A scan lists the inbox messages received within
+     * {@link reconcileLookbackHours} directly (not via the delta stream)
+     * and emits `mail:new:ms365` for every one that was never emitted —
+     * a safety net for changes the Graph delta stream silently skipped.
+     * Off by default: a full inbox makes every scan list many mails.
+     */
+    readonly reconcileIntervalMinutes: number;
+    /** How far back (hours) a reconciliation scan looks; default 24. */
+    readonly reconcileLookbackHours: number;
 }
 
 const DEFAULT_POLLING_INTERVAL_MINUTES = 15;
 const DEFAULT_POLLING_BACKOFF_MINUTES = 1;
+const DEFAULT_RECONCILE_LOOKBACK_HOURS = 24;
 const DEFAULT_TENANT_ID = "common";
 
 const DEFAULT_CALENDAR_REMINDER_MINUTES = 15;
 const DEFAULT_CALENDAR_LOOKBACK_DAYS = 365;
 const DEFAULT_CALENDAR_LOOKAHEAD_DAYS = 730;
 // friendly-node-cron silently drops a bare "3am" suffix and parses
-// "every sunday at 3am" as midnight — so we use the unambiguous
+// "every day at 3am" as midnight — so we use the unambiguous
 // colon-separated form which yields the correct 03:00 schedule.
-const DEFAULT_CALENDAR_REFRESH_CRON = "every sunday at 03:00";
+// Daily: the refresh is the safety net for changes the delta stream
+// missed, a week is too long to live with a wrong appointment.
+const DEFAULT_CALENDAR_REFRESH_CRON = "every day at 03:00";
 
 /**
  * The calendar feature's slice at `ms365.calendar.*`. Read by the
@@ -150,6 +164,11 @@ export function readMs365MailConfig(ctx: HostContext): Ms365MailConfig {
         "ms365.mail.pollingBackoff",
         DEFAULT_POLLING_BACKOFF_MINUTES,
     );
+    const reconcileInterval = ctx.config.getNumber("ms365.mail.reconcileInterval", 0);
+    const reconcileLookback = ctx.config.getNumber(
+        "ms365.mail.reconcileLookbackHours",
+        DEFAULT_RECONCILE_LOOKBACK_HOURS,
+    );
     return {
         enabled: ctx.config.getBool("ms365.mail.enabled", true) !== false,
         polling: ctx.config.getBool("ms365.mail.polling", true) !== false,
@@ -160,6 +179,12 @@ export function readMs365MailConfig(ctx: HostContext): Ms365MailConfig {
                 : DEFAULT_POLLING_INTERVAL_MINUTES,
         pollingBackoffMinutes:
             typeof backoff === "number" && backoff > 0 ? backoff : DEFAULT_POLLING_BACKOFF_MINUTES,
+        reconcileIntervalMinutes:
+            typeof reconcileInterval === "number" && reconcileInterval > 0 ? reconcileInterval : 0,
+        reconcileLookbackHours:
+            typeof reconcileLookback === "number" && reconcileLookback > 0
+                ? reconcileLookback
+                : DEFAULT_RECONCILE_LOOKBACK_HOURS,
     };
 }
 
@@ -248,12 +273,9 @@ export function resolveAppRegistration(auth: Ms365AuthConfig): AppRegistration {
  * Build the login store for the configured app registration. Shared by
  * the CLI commands and the storage provider.
  *
- * @param ctx - Host context (config + data dir).
- * @returns A store over `data/ms365/auth/`; call `refresh()` before use.
+ * @param ctx - Host context (config + secrets).
+ * @returns A store over the `ms365/token-cache/*` secrets; call `refresh()` before use.
  */
 export function makeLoginStore(ctx: HostContext): LoginStore {
-    return new LoginStore(
-        loginDirectory(ctx.dataDir),
-        resolveAppRegistration(readMs365AuthConfig(ctx)),
-    );
+    return new LoginStore(ctx.secrets, resolveAppRegistration(readMs365AuthConfig(ctx)));
 }

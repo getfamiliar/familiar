@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import path from "node:path";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { SecretNotFoundError, SecretValue } from "@getfamiliar/shared";
 import { runStorageProviderContract } from "@getfamiliar/shared/testing";
 import { DEFAULT_APP } from "../auth/AppRegistration.js";
-import { LoginStore, loginDirectory } from "../auth/LoginStore.js";
+import { LoginStore } from "../auth/LoginStore.js";
+import { type TokenCacheSecrets, tokenCacheSecretName } from "../auth/TokenCacheStorage.js";
 import { GraphError } from "../graph/GraphHttp.js";
 import {
     Ms365StorageProvider,
@@ -120,7 +122,7 @@ describe("toStorageError", () => {
 describe("Ms365StorageProvider without login", () => {
     it("reports a missing login as AuthExpired", async () => {
         const provider = new Ms365StorageProvider(
-            () => new LoginStore(path.join("/nonexistent", "auth"), DEFAULT_APP),
+            () => new LoginStore(memorySecrets(new Map()), DEFAULT_APP),
         );
         assert.deepEqual(await provider.listAccounts(), []);
         await assert.rejects(
@@ -130,18 +132,20 @@ describe("Ms365StorageProvider without login", () => {
     });
 });
 
-// Live contract run: FAMILIAR_LIVE_MS365=<upn> [FAMILIAR_LIVE_MS365_DATA_DIR=<data dir>]
-// [FAMILIAR_LIVE_MS365_BASE=/Familiar]. Writes into a throwaway folder
-// under the base path and trashes it afterwards. Uses the default app
-// registration.
+// Live contract run: FAMILIAR_LIVE_MS365=<upn> and
+// FAMILIAR_LIVE_MS365_TOKEN_CACHE=<file with the msal token cache, e.g. from
+// `familiar secrets show ms365/token-cache/<upn>`> [FAMILIAR_LIVE_MS365_BASE=/Familiar].
+// Writes into a throwaway folder under the base path and trashes it
+// afterwards. Uses the default app registration.
 const liveUpn = process.env.FAMILIAR_LIVE_MS365;
-if (liveUpn) {
-    const dataDir =
-        process.env.FAMILIAR_LIVE_MS365_DATA_DIR ??
-        path.resolve(import.meta.dirname, "../../../../data");
+const liveCacheFile = process.env.FAMILIAR_LIVE_MS365_TOKEN_CACHE;
+if (liveUpn && liveCacheFile) {
+    const secrets = memorySecrets(
+        new Map([[tokenCacheSecretName(liveUpn), readFileSync(liveCacheFile, "utf-8")]]),
+    );
     runStorageProviderContract(
         `ms365 live (${liveUpn})`,
-        () => new Ms365StorageProvider(() => new LoginStore(loginDirectory(dataDir), DEFAULT_APP)),
+        () => new Ms365StorageProvider(() => new LoginStore(secrets, DEFAULT_APP)),
         {
             account: liveUpn.toLowerCase(),
             selector: process.env.FAMILIAR_LIVE_MS365_DRIVE ?? null,
@@ -149,4 +153,32 @@ if (liveUpn) {
             largeFileBytes: 9 * 1024 * 1024,
         },
     );
+}
+
+/**
+ * In-memory stand-in for `ctx.secrets`.
+ *
+ * @param values Initial secrets.
+ * @returns The fake.
+ */
+function memorySecrets(values: Map<string, string>): TokenCacheSecrets {
+    return {
+        list: async (prefix?: string) =>
+            [...values.keys()]
+                .filter((name) => name.startsWith(prefix ?? ""))
+                .map((name) => ({ name, approval: "never" as const })),
+        get: async (name: string) => {
+            const value = values.get(name);
+            if (value === undefined) {
+                throw new SecretNotFoundError(name);
+            }
+            return new SecretValue(value);
+        },
+        set: async (name: string, value: string) => {
+            values.set(name, value);
+        },
+        delete: async (name: string) => {
+            values.delete(name);
+        },
+    };
 }

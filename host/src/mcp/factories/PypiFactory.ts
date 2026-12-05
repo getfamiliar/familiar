@@ -3,6 +3,7 @@ import type { Logger } from "@getfamiliar/shared";
 import { SHARED_NETWORK_NAME } from "@getfamiliar/shared";
 import { createMcpFileSink, type McpFileSink } from "../../utils/LogRetentionTools.js";
 import type { McpEntry } from "../McpEntry.js";
+import { mcpDockerEnv, mcpDockerEnvArgs } from "../McpSecrets.js";
 import type { McpServerFactory } from "../McpServerFactory.js";
 import { mcpMountDirFor, PYPI_RUNTIME_IMAGE } from "../RuntimeImages.js";
 import type { McpTransport } from "../transports/McpTransport.js";
@@ -79,9 +80,9 @@ export function buildPypiDockerArgs(
     // Shared scratch dir; see NpmFactory for the rationale.
     args.push("-v", `${config.scratchDir}:/scratch`);
 
-    for (const env of entry.env) {
-        args.push("-e", `${env.name}=${env.value}`);
-    }
+    // Names only: docker reads the values from its own environment
+    // (see `mcpDockerEnv`), so secrets never show on a process list.
+    args.push(...mcpDockerEnvArgs(entry));
     for (const volume of entry.volumes) {
         args.push("-v", volume);
     }
@@ -204,6 +205,7 @@ export class PypiFactory implements McpServerFactory {
             title: entry.title,
             description: entry.description,
             dockerArgs: buildPypiDockerArgs(entry, this.config),
+            dockerEnv: mcpDockerEnv(entry),
             prepDockerArgs,
             onPrepSuccess: isPrepNeeded ? offlineMount?.writeStamp : undefined,
             mountDir,

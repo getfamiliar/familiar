@@ -619,6 +619,52 @@ CREATE TABLE IF NOT EXISTS banners (
 
 CREATE INDEX IF NOT EXISTS banners_expires_at_idx
   ON banners (expires_at);
+
+-- ───────── secret store ─────────
+--
+-- Encrypted secrets of plugins and host components, owned by the host's
+-- secret broker (\`host/src/secrets/\`). Every row is sealed with
+-- XChaCha20-Poly1305 under the data key (DEK); the AAD binds name,
+-- format and approval, so editing those columns makes the row unreadable.
+-- \`secret_keys\` holds the DEK wrapped per unlock path (at most one
+-- \`host\` and one \`passphrase\` wrap, any number of \`recovery\` wraps).
+-- The access log never contains values. The agent container never reads
+-- these tables.
+CREATE TABLE IF NOT EXISTS secrets (
+  name        text PRIMARY KEY,
+  approval    text NOT NULL DEFAULT 'never'
+              CHECK (approval IN ('never', 'first_use', 'always')),
+  label       text,
+  format      smallint NOT NULL DEFAULT 1,
+  nonce       bytea NOT NULL,
+  ciphertext  bytea NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS secret_keys (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  wrap        text NOT NULL CHECK (wrap IN ('host', 'passphrase', 'recovery')),
+  label       text,
+  wrapped_dek bytea NOT NULL,
+  kdf_params  jsonb,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS secret_keys_one_unlock
+  ON secret_keys (wrap) WHERE wrap <> 'recovery';
+
+CREATE TABLE IF NOT EXISTS secret_access_log (
+  id          bigserial PRIMARY KEY,
+  at          timestamptz NOT NULL DEFAULT now(),
+  name        text NOT NULL,
+  action      text NOT NULL CHECK (action IN ('get', 'set', 'delete', 'denied')),
+  actor       text NOT NULL,
+  detail      text
+);
+
+CREATE INDEX IF NOT EXISTS secret_access_log_name_at_idx
+  ON secret_access_log (name, at);
 `;
 
 /**

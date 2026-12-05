@@ -6,8 +6,8 @@
 
 | Group | What lives there |
 | --- | --- |
-| `core` | `defaultChatChannel`, `timezone`, `defaultCalendar`, `agentStepTimeout` (seconds per step), `toolCallOffloadingLimit`, `maxToolDescriptionChars`, `toolDefinitionsContextFraction`, `toolHeuristicRunWindow`, `logSystemPrompt`, `writablePaths` (restart-only), `postgresPassword` / `bastionToken` (secrets, restart-only). |
-| `inference` | `defaultProvider`, `defaultModel`, `aliases` (name → `provider/model`, used as `model: <alias>` in handlers), `maxRetries`, `outputFallbackPercentage`, `contextManagement.thresholdPercentage`, `apiKeys.<provider>` (secrets), debug captures. |
+| `core` | `defaultChatChannel`, `timezone`, `defaultCalendar`, `agentStepTimeout` (seconds per step), `toolCallOffloadingLimit`, `maxToolDescriptionChars`, `toolDefinitionsContextFraction`, `toolHeuristicRunWindow`, `logSystemPrompt`, `writablePaths` (restart-only), `postgresPassword` (secret, restart-only). |
+| `inference` | `defaultProvider`, `defaultModel`, `aliases` (name → `provider/model`, used as `model: <alias>` in handlers), `maxRetries`, `outputFallbackPercentage`, `contextManagement.thresholdPercentage`, debug captures. API keys are not in `config.yml`: they live in the secret store as `inference/keys/<provider>`. |
 | `mail` | `allowSend`, `recipientWhitelist`, `emitEventsInDev`. |
 | `calendar` | `allowAttendees`, `emitEventsInDev`. |
 | `chat` | `compaction.thresholdBytes`, `compaction.keepUncompactedBytes` (keep must stay below threshold). |
@@ -17,9 +17,9 @@
 
 ## Typical changes
 
-- **Switch the default model or add an alias:** `config_set inference.defaultModel` / `config_set inference.aliases.fast "<provider>/<model>"`. The provider must have an API key under `inference.apiKeys` — if it doesn't, the reload fails and the user has to add the key.
+- **Switch the default model or add an alias:** `config_set inference.defaultModel` / `config_set inference.aliases.fast "<provider>/<model>"`. The provider needs an API key in the secret store (`inference/keys/<provider>`) — if it doesn't, the reload fails; ask the user to run `familiar secrets set inference/keys/<provider>` in a terminal (it applies by itself). Never ask for a key in the chat.
 - **Allow sending mail:** `config_set mail.allowSend true` (optionally `mail.recipientWhitelist` as a list). Ask before loosening safety settings.
-- **Enable a plugin:** most plugins switch on when their group has the required keys. Example Telegram: the user enters `telegram.botToken` themselves; you may set `telegram.authorizedUserId` (a number). After `config_reload` the report shows the plugin as restarted — or as failed, with the reason.
+- **Enable a plugin:** most plugins switch on when their group has the required keys. Example Telegram: the user stores the bot token with `familiar secrets set telegram/bot-token` in a terminal; you may set `telegram.authorizedUserId` (a number). After `config_reload` the report shows the plugin as restarted — or as failed, with the reason.
 - **Turn a plugin feature off:** e.g. `config_set ms365.mail.polling false`.
 - **Remove a setting so the default applies:** `config_unset <key>`.
 

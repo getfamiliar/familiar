@@ -28,7 +28,7 @@ export const VOICE_CHAT_CHANNEL = "voice";
 
 /** Answer of `GET /api/status`. */
 export interface VoiceStatus {
-    /** Whether `inference.apiKeys.openai` is set. */
+    /** Whether the secret `inference/keys/openai` is stored. */
     readonly hasOpenAiKey: boolean;
     /** Whether the browser reached the server over HTTPS (directly or via a trusted proxy). */
     readonly isHttps: boolean;
@@ -36,7 +36,7 @@ export interface VoiceStatus {
 
 /** Close codes of the call socket (application range 4000–4999). */
 export const CALL_CLOSE_CODES = {
-    /** `inference.apiKeys.openai` is not configured. */
+    /** The secret `inference/keys/openai` is not stored. */
     noApiKey: 4001,
     /** `workspace/voice/live.md` is missing or unreadable. */
     noLiveConfig: 4002,

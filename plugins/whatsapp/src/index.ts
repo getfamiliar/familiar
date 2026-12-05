@@ -41,6 +41,7 @@ export default definePlugin({
     id: "whatsapp",
     workspaceTemplate: path.join(import.meta.dirname, "..", "workspace-template"),
     host: {
+        secrets: ["whatsapp/*"],
         start: (ctx) => startWhatsAppDaemon(ctx, socketRegistries),
         stop: () => stopWhatsAppDaemon(),
         tools: () => buildWhatsAppTools(socketRegistries.user),

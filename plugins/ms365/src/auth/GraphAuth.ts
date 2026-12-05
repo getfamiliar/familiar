@@ -1,5 +1,3 @@
-import { promises as fs } from "node:fs";
-import path from "node:path";
 import {
     type AccountInfo,
     type ICachePlugin,
@@ -12,6 +10,7 @@ import {
     LOGIN_SCOPES,
     MAIL_CALENDAR_SCOPES,
 } from "./AppRegistration.js";
+import type { TokenCacheStorage } from "./TokenCacheStorage.js";
 
 /**
  * Information about a logged-in account as seen by the plugin. Lifted
@@ -19,7 +18,7 @@ import {
  * through their signatures.
  */
 export interface AccountSummary {
-    /** User Principal Name (e.g. `user@contoso.com`); the cache file's stem. */
+    /** User Principal Name (e.g. `user@contoso.com`); names the login's token-cache secret. */
     readonly upn: string;
     /** Display name from the home tenant, when msal-node has one. */
     readonly displayName: string | null;
@@ -29,7 +28,8 @@ export interface AccountSummary {
 
 /**
  * Per-UPN MSAL wrapper. Owns one `PublicClientApplication` against a
- * single token-cache file (`data/ms365/auth/<upn>.json`, mode 0o600).
+ * single token cache (the secret `ms365/token-cache/<upn>`, see
+ * {@link TokenCacheStorage}).
  *
  * Two acquire paths:
  *
@@ -41,25 +41,29 @@ export interface AccountSummary {
  *   configured app, awaits user completion, writes the cache atomically.
  *   Only called from the CLI's `ms365 login` subcommand.
  *
- * The cache file is the source of truth: deleting it logs the user out
- * for that UPN. `LoginStore` enumerates files in the directory to
- * surface available logins.
+ * The token cache is the source of truth: deleting it logs the user out
+ * for that UPN. `LoginStore` lists the token-cache secrets to surface
+ * available logins.
  */
 export class GraphAuth {
     private readonly app: PublicClientApplication;
-    private readonly cachePath: string;
+    private readonly cacheStorage: TokenCacheStorage;
     private readonly registration: AppRegistration;
     private cachedAccount: AccountInfo | null = null;
 
-    constructor(cachePath: string, registration: AppRegistration) {
-        this.cachePath = cachePath;
+    /**
+     * @param cacheStorage Where the serialized msal token cache lives.
+     * @param registration The app registration.
+     */
+    constructor(cacheStorage: TokenCacheStorage, registration: AppRegistration) {
+        this.cacheStorage = cacheStorage;
         this.registration = registration;
         this.app = new PublicClientApplication({
             auth: {
                 clientId: registration.clientId,
                 authority: authorityUrl(registration.tenantId),
             },
-            cache: { cachePlugin: makeCachePlugin(cachePath) },
+            cache: { cachePlugin: makeCachePlugin(cacheStorage) },
         });
     }
 
@@ -118,9 +122,9 @@ export class GraphAuth {
         return account ? toSummary(account) : null;
     }
 
-    /** Absolute path of the backing cache file. */
-    get cacheFile(): string {
-        return this.cachePath;
+    /** The backing token cache. */
+    get tokenCache(): TokenCacheStorage {
+        return this.cacheStorage;
     }
 
     /** The app registration in use (default or config-overridden). */
@@ -135,7 +139,7 @@ export class GraphAuth {
         const account = await this.findAccount();
         if (!account) {
             throw new Error(
-                `no account in token cache ${this.cachePath} — run \`familiar ms365 login\``,
+                `no account in token cache (${this.cacheStorage.description}) — run \`familiar ms365 login\``,
             );
         }
         this.cachedAccount = account;
@@ -152,33 +156,26 @@ export class GraphAuth {
 }
 
 /**
- * Build the msal-node cache plugin that reads + writes the JSON cache
- * file. Persists with `mode 0o600` so a refresh token can't be read by
- * any other user on the box; atomic write via tmp file + rename so a
- * crashed write never leaves a half-serialized cache behind.
+ * Build the msal-node cache plugin: load the serialized cache before
+ * every access, write it back when msal changed it (login, token
+ * refresh).
+ *
+ * @param storage Where the serialized cache lives.
+ * @returns The cache plugin.
  */
-function makeCachePlugin(cachePath: string): ICachePlugin {
+function makeCachePlugin(storage: TokenCacheStorage): ICachePlugin {
     return {
         async beforeCacheAccess(ctx: TokenCacheContext): Promise<void> {
-            try {
-                const data = await fs.readFile(cachePath, "utf-8");
-                ctx.tokenCache.deserialize(data);
-            } catch (err) {
-                if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-                    throw err;
-                }
-                // First run for this UPN — cache file doesn't exist yet.
+            const serialized = await storage.read();
+            if (serialized !== undefined) {
+                ctx.tokenCache.deserialize(serialized);
             }
         },
         async afterCacheAccess(ctx: TokenCacheContext): Promise<void> {
             if (!ctx.cacheHasChanged) {
                 return;
             }
-            await fs.mkdir(path.dirname(cachePath), { recursive: true });
-            const serialized = ctx.tokenCache.serialize();
-            const tmp = `${cachePath}.tmp`;
-            await fs.writeFile(tmp, serialized, { mode: 0o600 });
-            await fs.rename(tmp, cachePath);
+            await storage.write(ctx.tokenCache.serialize());
         },
     };
 }

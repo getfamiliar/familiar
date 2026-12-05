@@ -18,11 +18,11 @@ Always work in this order:
 
 ## Secrets
 
-API keys, tokens and passwords never go through you. Every key or env var whose name contains `key`, `token`, `password` or `secret` is masked when you read it (`"***set***"` when configured, `null` when empty) and the tools refuse to write it.
+API keys, tokens and passwords never go through you. They live in the encrypted secret store, which you can't read or write; `config.yml` holds no credentials (only the Postgres password, masked as `"***set***"`). MCP env vars whose name contains `key`, `token`, `password` or `secret` are secrets too: the `mcp_*` tools refuse to write them.
 
 - Never ask the user to paste a secret into the chat. If they do anyway, do not repeat it, do not store it anywhere, and tell them to rotate it.
-- When a secret is needed, tell the user the exact key (e.g. `telegram.botToken`, or env `GITHUB_TOKEN` of MCP `github`) and ask them to enter it with `familiar config set <key>` in a terminal (hidden prompt) or by editing the file — then call `config_reload`.
-- `config_get` tells you whether a secret is set; that is all you need to know.
+- When a secret is needed, tell the user the exact secret name and ask them to run `familiar secrets set <name>` in a terminal (hidden prompt; it applies to the running daemon by itself). Names: `inference/keys/<provider>` (LLM API keys), `telegram/bot-token`, `tailscale/auth-key`, `webserver/trusted-proxies/<name>`, `mcp/<id>/<ENV_NAME>` (e.g. `mcp/github/GITHUB_TOKEN`). Logins of ms365, tesla and whatsapp are stored by their own `familiar <plugin> login` / `link` commands.
+- If something fails because a secret is missing, the error names the secret; pass that on.
 
 ## Recipes
 

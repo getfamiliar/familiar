@@ -102,7 +102,7 @@ Every tool is always reachable: the agent can find any tool with `tool_list` / `
 
 Ask yourself: "Could a hostile incoming mail or web page talk the agent into calling this?" If the answer is yes and the consequence matters, the tool is not `default`. The tool stays visible in `tool_list` regardless (the listing shows the level), so the agent can explain the refusal.
 
-Secrets never pass through tools. Tools that read configuration mask secret values (`isSecretConfigKey` / `maskSecrets`, `host/src/config/SecretKeys.ts`). Tools that write configuration refuse secrets and point the user to `familiar config set`. Never return API keys, tokens or passwords, and don't log them. A tool that *mints* a credential for the user (a login link) must say in its description where the result may go ("send it only to the user who asked, never store it").
+Secrets never pass through tools. Credentials live in the secret store (`docs/secrets.md`), which no tool exposes; plugins read their own through `ctx.secrets`. The config tools mask the one secret left in `config.yml`, the Postgres password (`maskPostgresPassword`, `host/src/config/SecretKeys.ts`), and refuse to write it. A tool that needs a missing secret fails with an error naming it and the `familiar secrets set <name>` command. Never return API keys, tokens or passwords, and don't log them. A tool that *mints* a credential for the user (a login link) must say in its description where the result may go ("send it only to the user who asked, never store it").
 
 ## Input schema
 
@@ -123,7 +123,7 @@ The description is the only documentation the model sees when it decides to call
 4. **Side effects and follow-ups**: "Does NOT apply the change: call `config_reload` after your edits."
 5. **Pointers to longer instructions** when the tool needs judgment: "Before answering, read `skills/configuration/web-interface.md`." Put the long how-to into a workspace skill (`host/workspace-template/skills/<name>/…`), not into the description.
 
-Name concrete keys and values, not vague hints. "The provider must have an API key under `inference.apiKeys`" is better than "make sure it's configured".
+Name concrete keys and values, not vague hints. "The provider needs an API key in the secret store (`inference/keys/<provider>`)" is better than "make sure it's configured".
 
 ## Result
 

@@ -1,7 +1,11 @@
 NEXT:
 
 * Freigabefunktionen
+* Credential Safe
 * Web Browsing im Browser
+* OAuth Support 
+
+* Watchlist für Dinge wie Book Releases
 
 * Whatsapp Single Mode
 
@@ -23,6 +27,11 @@ Neues CLI Tool: `logs`
 
 ## Refactoring
 
+## Ideas
+
+* Geogecodete Positionen des Users, um z.B. nicht fälschlich von einer Anreise auszugehen? Also eine DB-Tabelle mit Location und Zeitraum?
+* Skill "Beobachtungsliste" - Dinge, für die der User ein Update haben will, bspw. wann ein bestimmter Film kommt oder ein album usw.
+
 ## For later
 
 - Additional storage providers: Google Drive, Dropbox, ...
@@ -34,6 +43,8 @@ Neues CLI Tool: `logs`
 - Plugin-specific config linters as extension point. Special Cases:
   - ms365.calendar.refreshCron: check if it's a valid cron expression. If not, thats a problem because the delta will never be updated and the calendar will never be refreshed / keep the same from/to dates forever.
 
+- Consider using extremely fast system 1 models like Jev from https://typesafe.ai/ for classification. But how would this match our workspace approach?
+
 - Telegram Group Events: require a MTProto Client (gramJS) and a separate login, the current bot mode cannot do that. A lot of work for no use currently.
 
 ### Later features with external deps
@@ -44,6 +55,8 @@ Neues CLI Tool: `logs`
     - Porcupine for local wakeword detection
     - Eagle for speaker recognition
 - Spotify MCP based on https://github.com/aome510/spotify-player
+- Give the agent their own android smartphone device via https://winedroid.soham.sh/ (when the project is more mature)
+
 
 ### Browser Automatisation
 
@@ -55,6 +68,8 @@ Neues CLI Tool: `logs`
     * Am Ende hat man einen Workflow, im idealfall self-healing, den wir unter einem namen abspeichern, bspw. "get-amazon-shopping-list". Der kann vom Agent im Container per Tool `browser_run_workflow` mit dem Namen aufgerufen werden, die Credentials werden automatisch eingespeist, und der Workflow läuft im externen Chromium Docker Container.
     * Der Agent liefert dann in Markdown die Ergebnisse zurück.
 - Recording über das Webinterface, Steuerung per Chat, Streaming von Screenshots aus dem Container.
+
+Similar approach: https://github.com/Pomerado/pomerado
 
 ## Workspace Linter
 

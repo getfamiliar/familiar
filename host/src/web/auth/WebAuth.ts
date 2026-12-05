@@ -40,6 +40,8 @@ export interface WebAuthSettings {
     readonly sessionTtlMs: number;
     /** Proxies from `webserver.auth.trustedProxies`. */
     readonly configProxies: readonly TrustedProxy[];
+    /** Names of config-defined proxies whose secret is missing from the secret store. */
+    readonly proxiesWithoutSecret: readonly string[];
 }
 
 /** Dependencies of the auth middleware and routes. */
@@ -68,16 +70,40 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 /** Milliseconds per day. */
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** Secret-store prefix of the shared secrets of config-defined trusted proxies. */
+export const TRUSTED_PROXY_SECRET_PREFIX = "webserver/trusted-proxies/";
+
+/**
+ * @param name Entry name under `webserver.auth.trustedProxies`.
+ * @returns The secret holding that proxy's shared secret.
+ */
+export function trustedProxySecretName(name: string): string {
+    return `${TRUSTED_PROXY_SECRET_PREFIX}${name}`;
+}
+
+/** @returns The entry names under `webserver.auth.trustedProxies`. */
+export function listConfigProxyNames(config: HostConfigService): string[] {
+    return Object.keys(config.getMapping("webserver.auth.trustedProxies", {}));
+}
+
 /**
  * Read `webserver.auth.*` with defaults. Logins are lowercased so the
- * allowlist check is case-insensitive.
+ * allowlist check is case-insensitive. The proxies' shared secrets live
+ * in the secret store (`webserver/trusted-proxies/<name>`); a proxy
+ * without an entry in `proxySecrets` gets an empty secret and is listed
+ * in {@link WebAuthSettings.proxiesWithoutSecret} — the webserver drops
+ * those, login links (which never need the secret) keep them.
  *
  * @param config Host config.
+ * @param proxySecrets Shared secret per proxy name.
  * @returns The settings.
  * @throws {Error} When `users` is empty (the webserver must not run
  *   open) or a trusted-proxy entry is malformed.
  */
-export function readWebAuthSettings(config: HostConfigService): WebAuthSettings {
+export function readWebAuthSettings(
+    config: HostConfigService,
+    proxySecrets: ReadonlyMap<string, string> = new Map(),
+): WebAuthSettings {
     const users = config
         .getStringList("webserver.auth.users", [])
         .map((login) => login.trim().toLowerCase())
@@ -90,9 +116,12 @@ export function readWebAuthSettings(config: HostConfigService): WebAuthSettings 
     const sessionDays = config.getNumber("webserver.auth.sessionDays", DEFAULT_SESSION_DAYS);
     const proxiesGroup = config.getMapping("webserver.auth.trustedProxies", {});
     const configProxies = Object.entries(proxiesGroup).map(([name, raw]) =>
-        parseConfigProxy(name, raw),
+        parseConfigProxy(name, raw, proxySecrets.get(name) ?? ""),
     );
-    return { users, sessionTtlMs: sessionDays * DAY_MS, configProxies };
+    const proxiesWithoutSecret = Object.keys(proxiesGroup).filter(
+        (name) => (proxySecrets.get(name) ?? "") === "",
+    );
+    return { users, sessionTtlMs: sessionDays * DAY_MS, configProxies, proxiesWithoutSecret };
 }
 
 /**
@@ -100,22 +129,18 @@ export function readWebAuthSettings(config: HostConfigService): WebAuthSettings 
  *
  * @param name Entry name.
  * @param raw Raw YAML value.
+ * @param secret The proxy's shared secret from the secret store ("" when missing).
  * @returns The proxy with id `config:<name>`.
- * @throws {Error} When the entry is not a mapping or lacks `secret` / `userHeader`.
+ * @throws {Error} When the entry is not a mapping or lacks `userHeader`.
  */
-function parseConfigProxy(name: string, raw: unknown): TrustedProxy {
+function parseConfigProxy(name: string, raw: unknown, secret: string): TrustedProxy {
     const key = `webserver.auth.trustedProxies.${name}`;
     if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-        throw new Error(`${key} must be a mapping with userHeader and secret`);
+        throw new Error(`${key} must be a mapping with userHeader`);
     }
     const entry = raw as Record<string, unknown>;
     if (typeof entry.userHeader !== "string" || entry.userHeader.trim() === "") {
         throw new Error(`${key}.userHeader must be a non-empty header name`);
-    }
-    if (typeof entry.secret !== "string") {
-        throw new Error(
-            `${key}.secret is missing — set it with \`familiar config set ${key}.secret\``,
-        );
     }
     if (entry.nameHeader !== undefined && typeof entry.nameHeader !== "string") {
         throw new Error(`${key}.nameHeader must be a header name`);
@@ -129,7 +154,7 @@ function parseConfigProxy(name: string, raw: unknown): TrustedProxy {
     const publicUrl = entry.publicUrl;
     return {
         id: `config:${name}`,
-        secret: entry.secret,
+        secret,
         userHeader: entry.userHeader,
         nameHeader: entry.nameHeader,
         publicBaseUrl: publicUrl === undefined ? undefined : () => publicUrl,

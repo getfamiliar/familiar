@@ -9,6 +9,7 @@ import { pluginsCommand } from "./commands/Plugin.js";
 import { buildPromptCommand } from "./commands/Prompt.js";
 import { psqlCommand } from "./commands/Psql.js";
 import { type CommandGroup, createGroupedShowUsage } from "./commands/RootUsage.js";
+import { secretsCommand } from "./commands/Secrets.js";
 import { startCommand } from "./commands/Start.js";
 import { stopCommand } from "./commands/Stop.js";
 import { buildStorageCommand } from "./commands/Storage.js";
@@ -57,7 +58,7 @@ const PLUGINS_GROUP_TITLE = "Plugins";
 /** Grouping of the root subcommands in `familiar --help`. */
 const ROOT_COMMAND_GROUPS: readonly CommandGroup[] = [
     { title: "Start / Stop / Init", commands: ["init", "start", "stop"] },
-    { title: "Configuration", commands: ["config", "storage", "tools", "web"] },
+    { title: "Configuration", commands: ["config", "secrets", "storage", "tools", "web"] },
     {
         title: "Maintenance & Audit",
         commands: ["banners", "events", "prompt", "psql", "workspace"],
@@ -106,6 +107,7 @@ async function main(): Promise<void> {
             tools: toolsCommand,
             plugins: pluginsCommand,
             prompt: buildPromptCommand(pluginHost),
+            secrets: secretsCommand,
             storage: buildStorageCommand(pluginHost),
             web: webCommand,
             workspace: buildWorkspaceCommand(plugins),

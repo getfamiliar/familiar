@@ -24,9 +24,10 @@ export interface McpCommandSpawner {
      * Start the process for one call.
      *
      * @param argv The docker argv (without the leading `docker`).
+     * @param env Environment of the docker CLI (values of `-e NAME` flags); host env when omitted.
      * @returns The child process with piped stdio.
      */
-    spawn(argv: readonly string[]): ChildProcess;
+    spawn(argv: readonly string[], env?: NodeJS.ProcessEnv): ChildProcess;
     /**
      * Remove the call's container. Killing the docker CLI alone does not
      * stop it.
@@ -38,7 +39,11 @@ export interface McpCommandSpawner {
 
 /** The default spawner: the docker CLI. */
 const DOCKER_SPAWNER: McpCommandSpawner = {
-    spawn: (argv) => spawn("docker", [...argv], { stdio: ["pipe", "pipe", "pipe"] }),
+    spawn: (argv, env) =>
+        spawn("docker", [...argv], {
+            stdio: ["pipe", "pipe", "pipe"],
+            ...(env === undefined ? {} : { env }),
+        }),
     kill: (containerName) => dockerExec(["rm", "-f", containerName], { allowFailure: true }),
 };
 
@@ -80,6 +85,8 @@ interface McpCall {
     readonly callId: string;
     readonly mcpId: string;
     readonly containerName: string;
+    /** Secret values passed to this call's container, masked in its output. */
+    readonly secretValues: readonly string[];
     readonly process: ChildProcess;
     readonly exited: Promise<void>;
     readonly runtimeTimer: NodeJS.Timeout;
@@ -121,17 +128,27 @@ export class McpCommandRunner {
      *
      * @param mcpId MCP id (part of the container name).
      * @param buildArgv Builds the docker argv for the given container name.
+     * @param options.env Environment of the docker CLI (the `-e NAME` values).
+     * @param options.secretValues Secret values in that environment; masked in every read of this call.
      * @returns The new call id.
      */
-    start(mcpId: string, buildArgv: (containerName: string) => string[]): string {
+    start(
+        mcpId: string,
+        buildArgv: (containerName: string) => string[],
+        options: {
+            readonly env?: NodeJS.ProcessEnv;
+            readonly secretValues?: readonly string[];
+        } = {},
+    ): string {
         this.sweepExpired();
         const callId = randomBytes(4).toString("hex");
         const containerName = `${MCP_EXEC_CONTAINER_PREFIX}${mcpId}-${callId}`;
-        const child = this.spawner.spawn(buildArgv(containerName));
+        const child = this.spawner.spawn(buildArgv(containerName), options.env);
         const call: McpCall = {
             callId,
             mcpId,
             containerName,
+            secretValues: options.secretValues ?? [],
             process: child,
             exited: new Promise((resolve) => {
                 child.on("close", (code) => {
@@ -242,7 +259,10 @@ export class McpCommandRunner {
      */
     private release(call: McpCall, secrets: readonly string[]): McpCommandReadResult {
         const isRunning = call.isRunning;
-        const slice = maskSecretSlice(call.raw, call.releasedTo, !isRunning, secrets);
+        const slice = maskSecretSlice(call.raw, call.releasedTo, !isRunning, [
+            ...secrets,
+            ...call.secretValues,
+        ]);
         call.releasedTo = slice.end;
         const outputTruncated = call.isOutputTruncated;
         call.isOutputTruncated = false;

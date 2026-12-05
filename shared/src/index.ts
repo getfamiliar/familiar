@@ -227,6 +227,25 @@ export {
     TOPIC_PATTERN,
 } from "./Schema.js";
 export { isHiddenScratchFile, type ScratchFile, scratchSpillFileName } from "./Scratch.js";
+export {
+    type AccessContext,
+    isSecretNameAllowed,
+    isValidSecretName,
+    isValidSecretPattern,
+    type PluginSecrets,
+    SECRET_APPROVALS,
+    SECRET_NAME_PATTERN,
+    SECRET_PLACEHOLDER,
+    SecretAccessDeniedError,
+    type SecretApproval,
+    type SecretInfo,
+    SecretNotFoundError,
+    type SecretProvider,
+    type SecretsApi,
+    SecretsLockedError,
+    SecretValue,
+    type SecretWriteOptions,
+} from "./Secrets.js";
 export type { NewStepResult, StepResultRow } from "./StepResult.js";
 export { StepResultBus, type StepResultUnsubscribe } from "./StepResultBus.js";
 export {

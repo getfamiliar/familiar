@@ -273,7 +273,7 @@ function describeCallError(error: unknown): string {
     const reason = match[2] ?? "";
     switch (code) {
         case CALL_CLOSE_CODES.noApiKey:
-            return "No OpenAI API key is configured. Set it with `familiar config set inference.apiKeys.openai`.";
+            return "No OpenAI API key is configured. Store it with `familiar secrets set inference/keys/openai`.";
         case CALL_CLOSE_CODES.noLiveConfig:
             return `The voice settings are missing: ${reason}`;
         case CALL_CLOSE_CODES.upstreamFailed:

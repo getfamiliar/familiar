@@ -1,12 +1,15 @@
+import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import {
     DEFAULT_WEBSERVER_HOST,
     DEFAULT_WEBSERVER_PORT,
     type HostContext,
+    SecretNotFoundError,
 } from "@getfamiliar/shared";
 import {
+    generateProxySecret,
+    LEGACY_SECRET_FILE,
     PROXY_LISTEN_PORT,
-    readOrCreateProxySecret,
     startProxy,
     stopProxy,
 } from "./TailscaleProxy.js";
@@ -63,36 +66,79 @@ export function tailscaleDataDir(ctx: HostContext): string {
     return path.join(ctx.dataDir, "tailscale");
 }
 
+/** Secret holding the optional auth key for an unattended login. */
+export const AUTH_KEY_SECRET = "tailscale/auth-key";
+
+/** Former config key of the auth key; only checked to warn about a leftover. */
+const LEGACY_AUTH_KEY_KEY = "tailscale.authKey";
+
 /**
- * Read hostname and auth key from config.
+ * The trusted-proxy secret of this plugin run: random per `prepare`, kept
+ * only in RAM. Registration (prepare) and the proxy container (start)
+ * use the same value; a plugin restart creates a new one for both.
+ */
+let proxySecret: string | null = null;
+
+/**
+ * Read the hostname from config and the optional auth key from the secret
+ * store.
  *
  * @param ctx Host context.
  * @returns The login options.
+ * @throws SecretsLockedError when the secret store is locked.
  */
-export function readLoginOptions(ctx: HostContext): LoginOptions {
+export async function readLoginOptions(ctx: HostContext): Promise<LoginOptions> {
+    if (ctx.config.getValue(LEGACY_AUTH_KEY_KEY) !== undefined) {
+        ctx.logger.warn(
+            `tailscale: ${LEGACY_AUTH_KEY_KEY} in config/config.yml is ignored — store it with "familiar secrets set ${AUTH_KEY_SECRET}" and delete the key`,
+        );
+    }
+    let authKey: string | null = null;
+    try {
+        authKey = (await ctx.secrets.get(AUTH_KEY_SECRET)).reveal();
+    } catch (error) {
+        if (!(error instanceof SecretNotFoundError)) {
+            throw error;
+        }
+    }
     return {
         hostname: ctx.config.getString("tailscale.hostname", DEFAULT_TAILSCALE_HOSTNAME),
-        authKey: ctx.config.getString("tailscale.authKey", null),
+        authKey: authKey === "" ? null : authKey,
     };
 }
 
 /**
  * Register the plugin's header proxy as a trusted proxy of the webserver
- * (`prepare` hook). The webserver then believes `Tailscale-User-Login` /
- * `-Name` only on requests carrying this plugin's secret, which only the
- * Caddy inside the sidecar's network namespace sends.
+ * (`prepare` hook) with a fresh secret. The webserver then believes
+ * `Tailscale-User-Login` / `-Name` only on requests carrying it, which
+ * only the Caddy inside the sidecar's network namespace sends.
  *
  * @param ctx Host context.
  */
 export function registerTrustedProxy(ctx: HostContext): void {
+    proxySecret = generateProxySecret();
     ctx.web.registerTrustedProxy({
-        secret: readOrCreateProxySecret(tailscaleDataDir(ctx)),
+        secret: proxySecret,
         userHeader: "Tailscale-User-Login",
         nameHeader: "Tailscale-User-Name",
         publicBaseUrl: () => currentTailnetUrl(),
         // Serve sets the caller's Tailscale login; allowed users are signed in on arrival.
         hasBuiltInAuth: true,
     });
+}
+
+/**
+ * Remove the on-disk proxy secret of earlier versions; the secret lives
+ * only in RAM now.
+ *
+ * @param ctx Host context.
+ */
+function removeLegacyProxySecret(ctx: HostContext): void {
+    const file = path.join(tailscaleDataDir(ctx), LEGACY_SECRET_FILE);
+    if (existsSync(file)) {
+        rmSync(file, { force: true });
+        ctx.logger.info(`tailscale: removed ${file} (the proxy secret is created per start now)`);
+    }
 }
 
 /**
@@ -128,11 +174,15 @@ export async function startTailscaleDaemon(ctx: HostContext): Promise<void> {
         );
     }
     const webServerPort = ctx.config.getNumber("webserver.port", DEFAULT_WEBSERVER_PORT);
-    const login = readLoginOptions(ctx);
+    const login = await readLoginOptions(ctx);
+    removeLegacyProxySecret(ctx);
+    if (proxySecret === null) {
+        throw new Error("tailscale: start without prepare — the proxy secret is missing");
+    }
     const ids = { uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000 };
     const dataDir = tailscaleDataDir(ctx);
     await startSidecar(dataDir, ids);
-    await startProxy(dataDir, readOrCreateProxySecret(dataDir), webServerPort, ids);
+    await startProxy(dataDir, proxySecret, webServerPort, ids);
     log.info(
         `tailscale: sidecar started as tailnet device "${login.hostname}", will serve HTTPS :443 → header proxy 127.0.0.1:${PROXY_LISTEN_PORT} → webserver port ${webServerPort}`,
     );

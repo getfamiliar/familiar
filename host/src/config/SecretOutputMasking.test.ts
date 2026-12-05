@@ -12,12 +12,10 @@ import {
 
 let scratch: string;
 let configFile: string;
-let mcpConfigFile: string;
 
 beforeEach(() => {
     scratch = mkdtempSync(path.join(tmpdir(), "familiar-secret-masking-"));
     configFile = path.join(scratch, "config.yml");
-    mcpConfigFile = path.join(scratch, "mcp.yml");
 });
 
 afterEach(() => {
@@ -25,52 +23,26 @@ afterEach(() => {
 });
 
 describe("collectConfiguredSecrets", () => {
-    it("collects config.yml secret leaves and mcp.yml secret env values", () => {
+    it("collects the Postgres password, the only secret left in config.yml", () => {
         writeFileSync(
             configFile,
             `core:
   postgresPassword: pg-secret-pw
   defaultChatChannel: cli
-inference:
-  apiKeys:
-    openai: sk-openai-123
-    deepseek: 98765432
 telegram:
-  botToken: abc
-  allowedUsers: [alice]
+  authorizedUserId: 42
 `,
         );
-        writeFileSync(
-            mcpConfigFile,
-            `github:
-  source: npm
-  env:
-    - name: GITHUB_TOKEN
-      value: ghp_token_value
-    - name: ORG
-      value: my-org
-    - name: OPAQUE
-      value: flagged-secret
-      is_secret: true
-`,
-        );
-        const secrets = collectConfiguredSecrets(configFile, mcpConfigFile).sort();
-        assert.deepEqual(secrets, [
-            "98765432",
-            "flagged-secret",
-            "ghp_token_value",
-            "pg-secret-pw",
-            "sk-openai-123",
-        ]);
+        assert.deepEqual(collectConfiguredSecrets(configFile), ["pg-secret-pw"]);
     });
 
-    it("treats missing files as empty", () => {
-        assert.deepEqual(collectConfiguredSecrets(configFile, mcpConfigFile), []);
+    it("treats a missing file as empty", () => {
+        assert.deepEqual(collectConfiguredSecrets(configFile), []);
     });
 
-    it("throws when a file does not parse", () => {
+    it("throws when the file does not parse", () => {
         writeFileSync(configFile, "core: [unclosed");
-        assert.throws(() => collectConfiguredSecrets(configFile, mcpConfigFile), /does not parse/);
+        assert.throws(() => collectConfiguredSecrets(configFile), /does not parse/);
     });
 });
 

@@ -236,7 +236,7 @@ function BlockerAlert({ blocker }: { readonly blocker: VoiceBlocker }) {
                     <AlertTitle>No OpenAI API key</AlertTitle>
                     <AlertDescription>
                         Voice uses OpenAI GPT-Live. On the machine running Familiar, run{" "}
-                        <code>familiar config set inference.apiKeys.openai</code>, then reload this
+                        <code>familiar secrets set inference/keys/openai</code>, then reload this
                         page.
                     </AlertDescription>
                 </Alert>

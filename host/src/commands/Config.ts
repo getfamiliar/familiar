@@ -9,9 +9,10 @@ import { confirm, input, password } from "@inquirer/prompts";
 import { defineCommand } from "citty";
 import { parse } from "yaml";
 import { bootstrap } from "../Bootstrap.js";
-import { isSecretConfigKey } from "../config/SecretKeys.js";
+import { isPostgresPasswordKey } from "../config/SecretKeys.js";
 import { DEFAULT_PYTHON_PACKAGES } from "../container-bridge/AgentContainer.js";
 import { checkPackagesOnPyPI } from "../container-bridge/PythonPackages.js";
+import { defaultProviderError } from "../models/InferenceKeys.js";
 import { validateConfiguredProviders } from "../models/ProviderResolution.js";
 import { PluginHost } from "../plugins/PluginHost.js";
 import { loadPlugins } from "../plugins/PluginLoader.js";
@@ -20,6 +21,7 @@ import { requestDaemonReload } from "../reload/ReloadClient.js";
 import { setConfigValue, writeConfigAtomically } from "../utils/ConfigDocument.js";
 import { lintConfigFile } from "../utils/ConfigLinter.js";
 import { HostConfigService } from "../utils/ConfigService.js";
+import { isDaemonRunning } from "./tools/render.js";
 
 /** 24 hours in milliseconds — staleness window for the models.dev cache. */
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -80,7 +82,7 @@ export const configCommand = defineCommand({
                 value: {
                     type: "positional",
                     description:
-                        "New value, parsed as YAML (true, 42, [a, b], …). Omit to be prompted. Secret values are always prompted and stored as strings.",
+                        "New value, parsed as YAML (true, 42, [a, b], …). Omit to be prompted. core.postgresPassword is always prompted (hidden). Credentials belong in the secret store: `familiar secrets set`.",
                     required: false,
                 },
                 raw: RAW_ARG,
@@ -88,7 +90,7 @@ export const configCommand = defineCommand({
             async run({ args }) {
                 const boot = bootstrap();
                 const key = String(args.key);
-                const isSecret = isSecretConfigKey(key);
+                const isSecret = isPostgresPasswordKey(key);
                 const value = await readValueArgument(key, isSecret, args.value);
                 const text = readFileSync(boot.configFile, "utf-8");
                 writeConfigAtomically(boot.configFile, setConfigValue(text, key, value), () => {
@@ -124,7 +126,7 @@ export const configCommand = defineCommand({
             meta: {
                 name: "lint",
                 description:
-                    "Validate config/config.yml: structure, the platform minimum, and that every inference provider resolves.",
+                    "Validate config/config.yml: structure, the platform minimum, and (with a running daemon) that every inference provider in the secret store resolves.",
             },
             args: { raw: RAW_ARG },
             async run({ args }) {
@@ -134,14 +136,23 @@ export const configCommand = defineCommand({
                 const errors = [...result.errors];
                 const infos: string[] = [];
 
-                // Provider-resolution check: every inference.apiKeys key
-                // must resolve to a known provider (models.dev catalogue
-                // or a plugin descriptor) with a supported npm package.
+                // Provider-resolution check: every provider with a key in
+                // the secret store (`inference/keys/<id>`) must resolve to
+                // a known provider (models.dev catalogue or a plugin
+                // descriptor) with a supported npm package. The store lives
+                // in the daemon's postgres, so the check needs the daemon.
                 // Only attempted once the structural lint is clean, so a
                 // malformed file doesn't trigger a confusing second wave.
                 if (result.ok) {
                     try {
-                        errors.push(...(await validateProviders(boot)));
+                        const providers = await validateProviders(boot);
+                        if (providers === null) {
+                            infos.push(
+                                "inference providers not checked: their keys live in the secret store, which needs the running daemon",
+                            );
+                        } else {
+                            errors.push(...providers);
+                        }
                     } catch (err) {
                         errors.push(
                             `could not validate inference providers: ${err instanceof Error ? err.message : String(err)}`,
@@ -179,14 +190,14 @@ export const configCommand = defineCommand({
 });
 
 /**
- * Resolve the value for `config set`: secrets are always prompted with
- * hidden input (a value on the command line would land in the shell
- * history) and stored as strings; other keys use the argument, or a
+ * Resolve the value for `config set`: the Postgres password is always
+ * prompted with hidden input (a value on the command line would land in
+ * the shell history) and stored as a string; other keys use the argument, or a
  * prompt when omitted, parsed as YAML so `true` / `42` / `[a, b]` keep
  * their types.
  *
  * @param key The dotted path being set.
- * @param isSecret Whether the key names a secret.
+ * @param isSecret Whether the key is the Postgres password.
  * @param argument The positional value, if given.
  * @returns The value to write.
  * @throws If a secret is passed on the command line or the input is empty.
@@ -213,27 +224,40 @@ async function readValueArgument(
 }
 
 /**
- * Resolve every `inference.apiKeys` key against the models.dev catalogue
- * + plugin provider descriptors, returning a list of error strings
- * (empty when all resolve). Refreshes the models.dev cache when stale so
- * a fresh checkout still validates.
+ * Resolve every provider with a key in the secret store against the
+ * models.dev catalogue + plugin provider descriptors, and check that
+ * `inference.defaultProvider` has a key. Refreshes the models.dev cache
+ * when stale so a fresh checkout still validates.
+ *
+ * @returns Error strings (empty when all resolve), or `null` when the
+ *   daemon isn't running (the store's postgres is unreachable).
  */
-async function validateProviders(boot: ReturnType<typeof bootstrap>): Promise<string[]> {
+async function validateProviders(boot: ReturnType<typeof bootstrap>): Promise<string[] | null> {
+    if (!isDaemonRunning(boot.pidFile)) {
+        return null;
+    }
     const log = createLogger({
         component: "config-lint",
         level: "warn",
         streams: [process.stdout.isTTY ? prettyStdoutStream() : jsonStdoutStream()],
     });
     const config = new HostConfigService(boot.configFile);
-    const apiKeys = config.getMapping("inference.apiKeys", {});
-    const keys = Object.keys(apiKeys);
-    if (keys.length === 0) {
-        return [];
-    }
     const plugins = await loadPlugins(boot, log);
     const pluginHost = new PluginHost(boot, log, plugins, config);
-    await pluginHost.modelMetadata.refreshIfStale(ONE_DAY_MS);
-    return validateConfiguredProviders(keys, (key) => pluginHost.modelMetadata.lookupProvider(key));
+    try {
+        const keys = await pluginHost.listInferenceProviders();
+        await pluginHost.modelMetadata.refreshIfStale(ONE_DAY_MS);
+        const errors = await validateConfiguredProviders(keys, (key) =>
+            pluginHost.modelMetadata.lookupProvider(key),
+        );
+        const defaultProblem = defaultProviderError(
+            config.getString("inference.defaultProvider"),
+            keys,
+        );
+        return defaultProblem === null ? errors : [...errors, defaultProblem];
+    } finally {
+        await pluginHost.closeConnection();
+    }
 }
 
 /**

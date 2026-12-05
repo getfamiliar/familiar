@@ -19,7 +19,7 @@ export function buildCommands(_ctx: HostContext): readonly CommandDef<any>[] {
  * `familiar transcribe-whisper test <path>` — read a local audio
  * file, send it through {@link transcribeAudio}, and print the
  * transcript. The operator's smoke test for
- * "is `inference.apiKeys.openai` set up correctly?" without needing
+ * "is the secret `inference/keys/openai` set up correctly?" without needing
  * a live channel plugin.
  *
  * No explicit init call here — the host wraps every plugin command's
@@ -31,7 +31,7 @@ function testCommand() {
         meta: {
             name: "test",
             description:
-                "Transcribe a local audio file with Whisper and print the result. Useful for verifying inference.apiKeys.openai.",
+                "Transcribe a local audio file with Whisper and print the result. Useful for verifying inference/keys/openai.",
         },
         args: {
             path: {

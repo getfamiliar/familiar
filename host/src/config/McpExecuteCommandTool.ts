@@ -3,6 +3,7 @@ import { type PluginTool, runJsonTool, ToolError } from "@getfamiliar/shared";
 import { type McpCommandRunner, UnknownMcpCallError } from "../mcp/McpCommandRunner.js";
 import { lintMcpConfigFile } from "../mcp/McpConfigLoader.js";
 import { buildMcpOneShotDockerArgs, loadMcpEntryFromFile } from "../mcp/McpOneShot.js";
+import { mcpDockerEnv, resolveMcpSecrets } from "../mcp/McpSecrets.js";
 import { ensureRuntimeImage, mcpMountDirFor } from "../mcp/RuntimeImages.js";
 import { CONFIG_TOOL_GROUP, type ConfigToolsDeps } from "./ConfigToolSupport.js";
 import { collectConfiguredSecrets } from "./SecretOutputMasking.js";
@@ -184,12 +185,22 @@ async function startCall(args: McpExecuteArgs, deps: ConfigToolsDeps): Promise<s
     deps.log.info(
         `mcp_execute_bash_command: running MCP ${id} with appended args ${JSON.stringify(extraArgs)}`,
     );
-    return deps.mcpCommandRunner.start(id, (containerName) =>
-        buildMcpOneShotDockerArgs(entry, runtimeConfig, {
-            interactive: false,
-            containerName,
-            appendArgs: extraArgs,
-        }),
+    const resolved = await resolveMcpSecrets(entry, deps.readSecret);
+    if (resolved.missingSecrets.length > 0) {
+        throw new ToolError(
+            "InvalidConfig",
+            `mcp "${id}" needs secret env values that are not stored yet — ask the user to run ${resolved.missingSecrets.map((name) => `"familiar secrets set ${name}"`).join(", ")} in a terminal (never ask for the value in the chat).`,
+        );
+    }
+    return deps.mcpCommandRunner.start(
+        id,
+        (containerName) =>
+            buildMcpOneShotDockerArgs(resolved.entry, runtimeConfig, {
+                interactive: false,
+                containerName,
+                appendArgs: extraArgs,
+            }),
+        { env: mcpDockerEnv(resolved.entry), secretValues: resolved.secretValues },
     );
 }
 
@@ -215,7 +226,7 @@ function waitSecondsOf(waitSeconds: number | undefined): number {
  */
 function secretsOf(deps: ConfigToolsDeps): string[] {
     try {
-        return collectConfiguredSecrets(deps.configFile, deps.mcpConfigFile);
+        return collectConfiguredSecrets(deps.configFile);
     } catch (err) {
         throw new ToolError(
             "InvalidConfig",

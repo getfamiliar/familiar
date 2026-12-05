@@ -6,6 +6,7 @@ import {
     formatRuntimeTime,
     type HostContext,
     type Logger,
+    SecretNotFoundError,
 } from "@getfamiliar/shared";
 import type { Experimental_RealtimeServerEvent } from "ai";
 import { CALL_CLOSE_CODES, type HostFrame, VOICE_CHAT_CHANNEL } from "../VoiceProtocol.js";
@@ -22,7 +23,7 @@ import {
 import { LiveUpstream, type UpstreamConnector } from "./LiveUpstream.js";
 
 /** Config key of the OpenAI API key (shared with the other OpenAI uses). */
-export const OPENAI_API_KEY_CONFIG = "inference.apiKeys.openai";
+export const OPENAI_KEY_SECRET = "inference/keys/openai";
 
 /** Messages of earlier calls (channel `voice`) read for the session's `input` history. */
 export const HISTORY_INPUT_MESSAGES = 40;
@@ -90,6 +91,8 @@ export interface VoiceHost {
     readonly chat: Pick<HostContext["chat"], "appendMessage" | "listMessages">;
     readonly banners: HostContext["banners"];
     readonly config: HostContext["config"];
+    /** Secret store, for the OpenAI key (`inference/keys/openai`). */
+    readonly secrets: Pick<HostContext["secrets"], "get">;
     readonly logger: Logger;
     /** The assistant's name for `{ASSISTANT_NAME}`, read per call. */
     readonly assistantName: string;
@@ -214,7 +217,7 @@ export class LiveCall {
 
     /**
      * Open the OpenAI Live session. Settings come from
-     * `workspace/voice/live.md` and the key from `inference.apiKeys.openai`,
+     * `workspace/voice/live.md` and the key from the secret `inference/keys/openai`,
      * both read now, so edits apply to the next call. The instructions get
      * the current time and the banners; the transcript of earlier calls
      * goes in as `input` history. Once the session runs, the briefing is
@@ -224,11 +227,11 @@ export class LiveCall {
      *   or OpenAI refuses or does not answer.
      */
     async start(): Promise<void> {
-        const apiKey = this.deps.host.config.getString(OPENAI_API_KEY_CONFIG, null);
-        if (apiKey === null || apiKey.trim() === "") {
+        const apiKey = await readOpenAiKey(this.deps.host);
+        if (apiKey === undefined || apiKey.trim() === "") {
             throw new CallSetupError(
                 CALL_CLOSE_CODES.noApiKey,
-                `no OpenAI API key — set it with \`familiar config set ${OPENAI_API_KEY_CONFIG}\``,
+                `no OpenAI API key — store it with \`familiar secrets set ${OPENAI_KEY_SECRET}\``,
             );
         }
         let settings: LiveSettings;
@@ -639,4 +642,21 @@ export function buildHistoryInput(messages: readonly ChatMessage[]): LiveInputMe
                       },
         ),
     ];
+}
+
+/**
+ * Read the OpenAI key from the secret store.
+ *
+ * @param host Host context of the plugin.
+ * @returns The key, or `undefined` when none is stored.
+ */
+export async function readOpenAiKey(host: Pick<VoiceHost, "secrets">): Promise<string | undefined> {
+    try {
+        return (await host.secrets.get(OPENAI_KEY_SECRET)).reveal();
+    } catch (error) {
+        if (error instanceof SecretNotFoundError) {
+            return undefined;
+        }
+        throw error;
+    }
 }

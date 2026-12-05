@@ -49,6 +49,13 @@ import { GraphError, graphFetch, type TokenProvider } from "./GraphHttp.js";
 
 export { GraphError, type TokenProvider };
 
+/** Message projection shared by the inbox delta walk and the reconciliation scan. */
+const INBOX_MESSAGE_SELECT =
+    "id,internetMessageId,from,toRecipients,ccRecipients,subject,receivedDateTime,bodyPreview,hasAttachments,parentFolderId";
+
+/** Requested page size for `calendarView/delta` walks (`Prefer: odata.maxpagesize`). */
+const CALENDAR_DELTA_PAGE_SIZE = 100;
+
 /**
  * Narrow projection of a Graph calendar. Only the fields the poller
  * needs to seed the local `calendars` row; anything else is dropped
@@ -325,6 +332,45 @@ export class GraphClient {
             nextLink: typeof json["@odata.nextLink"] === "string" ? json["@odata.nextLink"] : null,
             deltaLink:
                 typeof json["@odata.deltaLink"] === "string" ? json["@odata.deltaLink"] : null,
+        };
+    }
+
+    /**
+     * List one page of the inbox messages received at or after
+     * `sinceIso`, newest first, in the same projection the delta poller
+     * uses. Not a delta query: it reads the folder's current contents,
+     * which is what the reconciliation scan compares the bus against.
+     * Pass the previous page's `nextLink` to continue.
+     *
+     * @param userId - Mailbox address.
+     * @param sinceIso - Lower bound for `receivedDateTime` (ISO-8601, UTC).
+     * @param nextLink - Continuation link from the previous page, or `null` for the first.
+     * @returns The page's messages and the next link (`null` on the last page).
+     */
+    async listInboxSince(
+        userId: string,
+        sinceIso: string,
+        nextLink: string | null,
+    ): Promise<{ readonly value: readonly GraphMailMessage[]; readonly nextLink: string | null }> {
+        const params = new URLSearchParams({
+            $filter: `receivedDateTime ge ${sinceIso}`,
+            $orderby: "receivedDateTime desc",
+            $select: INBOX_MESSAGE_SELECT,
+            $top: "50",
+        });
+        const url =
+            nextLink ??
+            `${GRAPH_BASE_URL}/users/${encodeURIComponent(userId)}/mailFolders/inbox/messages?${params.toString()}`;
+        const response = await this.request("GET", url, {
+            preferTokens: ['outlook.body-content-type="text"'],
+        });
+        const json = (await response.json()) as {
+            value?: readonly GraphMailMessage[];
+            "@odata.nextLink"?: string;
+        };
+        return {
+            value: json.value ?? [],
+            nextLink: typeof json["@odata.nextLink"] === "string" ? json["@odata.nextLink"] : null,
         };
     }
 
@@ -839,7 +885,14 @@ export class GraphClient {
             );
         }
         const response = await this.request("GET", url, {
-            preferTokens: ['outlook.timezone="UTC"'],
+            // Graph's default page is small; with recurrences expanded
+            // into occurrences a multi-year window would otherwise need
+            // hundreds of round-trips. The page size is baked into the
+            // returned next/delta links.
+            preferTokens: [
+                'outlook.timezone="UTC"',
+                `odata.maxpagesize=${CALENDAR_DELTA_PAGE_SIZE}`,
+            ],
         });
         const json = (await response.json()) as {
             value?: readonly GraphCalendarEvent[];
@@ -956,9 +1009,7 @@ export class GraphClient {
     }
 
     private buildInitialDeltaUrl(userId: string): string {
-        const select =
-            "id,internetMessageId,from,toRecipients,ccRecipients,subject,receivedDateTime,bodyPreview,hasAttachments,parentFolderId";
-        return `${GRAPH_BASE_URL}/users/${encodeURIComponent(userId)}/mailFolders/inbox/messages/delta?$select=${encodeURIComponent(select)}`;
+        return `${GRAPH_BASE_URL}/users/${encodeURIComponent(userId)}/mailFolders/inbox/messages/delta?$select=${encodeURIComponent(INBOX_MESSAGE_SELECT)}`;
     }
 
     private buildMessageBody(outgoing: GraphOutgoing): Record<string, unknown> {
@@ -984,6 +1035,10 @@ export class GraphClient {
         return graphFetch(this.tokenProvider, method, url, {
             headers: { Prefer: preferTokens.join(", "), ...(options?.extraHeaders ?? {}) },
             jsonBody: options?.jsonBody,
+            // Every caller reads the JSON body right away; buffering it
+            // inside the time limit keeps a stalled transfer from parking
+            // the poll loops.
+            isBodyInTimeout: true,
         });
     }
 }

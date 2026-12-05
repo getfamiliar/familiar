@@ -1,7 +1,8 @@
 import type { HostContext } from "@getfamiliar/shared";
 import { setActiveLogins } from "./auth/ActiveLogins.js";
 import type { GraphAuth } from "./auth/GraphAuth.js";
-import { LoginStore, loginDirectory } from "./auth/LoginStore.js";
+import { warnAboutLegacyTokenFiles } from "./auth/LegacyTokenFiles.js";
+import { LoginStore } from "./auth/LoginStore.js";
 import {
     readMs365AuthConfig,
     readMs365CalendarConfig,
@@ -13,6 +14,7 @@ import { Ms365CalendarProvider } from "./calendar/Ms365CalendarProvider.js";
 import { buildMailboxMap } from "./mail/MailboxMap.js";
 import { MailPoller } from "./mail/MailPoller.js";
 import { Ms365MailProvider } from "./mail/Ms365MailProvider.js";
+import { startPollLoop } from "./PollLoop.js";
 
 /**
  * Cancel functions of everything {@link startMs365Daemon} left running
@@ -49,7 +51,8 @@ export async function startMs365Daemon(ctx: HostContext): Promise<void> {
     const log = (msg: string) => ctx.logger.info(`ms365: ${msg}`);
     const logDebug = (msg: string) => ctx.logger.debug(`ms365: ${msg}`);
 
-    const logins = new LoginStore(loginDirectory(ctx.dataDir), resolveAppRegistration(auth));
+    const logins = new LoginStore(ctx.secrets, resolveAppRegistration(auth));
+    warnAboutLegacyTokenFiles(ctx);
     await logins.refresh();
     setActiveLogins(logins);
 
@@ -94,14 +97,37 @@ export async function startMs365Daemon(ctx: HostContext): Promise<void> {
                 log("mail: not active; idle until a login is added");
             } else {
                 log(`mail: registered; polling every ${mail.pollingIntervalMinutes}m`);
-                const stopMailPolling = runPollLoop(
-                    (): Promise<void> => mailPoller.pollOnce(),
-                    mail.pollingIntervalMinutes,
-                    mail.pollingBackoffMinutes,
-                    "mail",
+                const stopMailPolling = startPollLoop({
+                    label: "mail",
+                    pollOnce: (): Promise<void> => mailPoller.pollOnce(),
+                    intervalMinutes: mail.pollingIntervalMinutes,
+                    backoffMinutes: mail.pollingBackoffMinutes,
                     log,
-                );
+                    describeCurrentOperation: () => mailPoller.describeCurrentOperation(),
+                });
                 stopActions.push(stopMailPolling);
+                if (mail.reconcileIntervalMinutes > 0) {
+                    log(
+                        `mail: inbox reconciliation every ${mail.reconcileIntervalMinutes}m ` +
+                            `over the last ${mail.reconcileLookbackHours}h`,
+                    );
+                    const stopReconcile = startPollLoop({
+                        label: "mail reconcile",
+                        pollOnce: (): Promise<void> =>
+                            mailPoller.reconcileOnce(
+                                mail.reconcileLookbackHours,
+                                // Leave fresh mails to the delta poller: it may
+                                // simply not have polled since they arrived.
+                                mail.pollingIntervalMinutes * 2,
+                            ),
+                        intervalMinutes: mail.reconcileIntervalMinutes,
+                        backoffMinutes: mail.pollingBackoffMinutes,
+                        log,
+                        describeCurrentOperation: () =>
+                            mailPoller.describeCurrentOperation("reconcile"),
+                    });
+                    stopActions.push(stopReconcile);
+                }
             }
         }
     }
@@ -128,6 +154,7 @@ export async function startMs365Daemon(ctx: HostContext): Promise<void> {
         logins,
         calendarApi: ctx.calendar,
         log,
+        logDebug,
         refreshExpression: calendar.refreshCron,
     });
 
@@ -137,75 +164,16 @@ export async function startMs365Daemon(ctx: HostContext): Promise<void> {
     }
 
     log(`calendar: registered; polling every ${calendar.pollingIntervalMinutes}m`);
-    const stopCalendarPolling = runPollLoop(
-        () => calendarPoller.pollOnce(),
-        calendar.pollingIntervalMinutes,
-        calendar.pollingBackoffMinutes,
-        "calendar",
+    const stopCalendarPolling = startPollLoop({
+        label: "calendar",
+        pollOnce: () => calendarPoller.pollOnce(),
+        intervalMinutes: calendar.pollingIntervalMinutes,
+        backoffMinutes: calendar.pollingBackoffMinutes,
         log,
-    );
+        describeCurrentOperation: () => calendarPoller.describeCurrentOperation("poll"),
+    });
     calendarPoller.startRefreshCron(log);
     stopActions.push(stopCalendarPolling, () => calendarPoller.stopRefreshCron());
-}
-
-/**
- * Per-poller setTimeout supervisor. Same backoff math for both mail
- * and calendar polling: success → poll again after the interval,
- * failure → exponential backoff capped at 4× the interval. Timers are
- * unref'd so an idle poller doesn't keep the daemon alive on its own.
- *
- * @returns A cancel function: clears the pending timer and stops a poll
- *   in flight from scheduling the next one.
- */
-function runPollLoop(
-    pollOnce: () => Promise<void>,
-    intervalMinutes: number,
-    backoffMinutes: number,
-    label: string,
-    log: (msg: string) => void,
-): () => void {
-    const intervalMs = intervalMinutes * 60_000;
-    const backoffBaseMs = backoffMinutes * 60_000;
-    // Cap backoff at 4× the interval so a stuck poll still retries
-    // roughly every hour for the default 15-min cadence.
-    const backoffCapMs = intervalMs * 4;
-    let failures = 0;
-    let timer: NodeJS.Timeout | undefined;
-    let isStopped = false;
-
-    const schedule = (delayMs: number) => {
-        if (isStopped) {
-            return;
-        }
-        timer = setTimeout(tick, delayMs);
-        timer.unref();
-    };
-
-    const tick = async (): Promise<void> => {
-        try {
-            await pollOnce();
-            failures = 0;
-            schedule(intervalMs);
-        } catch (err) {
-            failures += 1;
-            const message = err instanceof Error ? err.message : String(err);
-            const exp = Math.min(2 ** (failures - 1), 1024);
-            const delay = Math.min(backoffBaseMs * exp, backoffCapMs);
-            log(
-                `${label}: poll error (#${failures}): ${message}; next try in ${Math.round(delay / 60_000)}m`,
-            );
-            schedule(delay);
-        }
-    };
-
-    // Kick off the first poll asynchronously so `start(ctx)` returns
-    // without doing I/O — host startup isn't blocked on the first
-    // Graph round-trip.
-    schedule(0);
-    return () => {
-        isStopped = true;
-        clearTimeout(timer);
-    };
 }
 
 /**

@@ -80,7 +80,7 @@ function loginCommand(ctx: HostContext) {
             let status = await readStatus();
             if (status.backendState === "NeedsLogin" && status.authUrl === null) {
                 // Logged out and no login pending (e.g. after `logout`): start one.
-                await requestLogin(readLoginOptions(ctx));
+                await requestLogin(await readLoginOptions(ctx));
             }
             if (status.backendState !== "Running") {
                 status = await waitForLogin(status);

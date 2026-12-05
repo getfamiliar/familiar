@@ -1,5 +1,10 @@
 import path from "node:path";
-import { definePlugin, type HostContext, type ModelMetaData } from "@getfamiliar/shared";
+import {
+    definePlugin,
+    type HostContext,
+    type ModelMetaData,
+    SecretNotFoundError,
+} from "@getfamiliar/shared";
 import {
     FEATHERLESS_PROVIDER,
     FEATHERLESS_PROVIDER_DESCRIPTOR,
@@ -10,12 +15,13 @@ import {
 const CACHE_FILENAME = "models.featherless.json";
 
 /**
- * Config path of the Featherless API key. The provider key is hardcoded
- * to `featherless`, so the key lives under `inference.apiKeys.featherless`
- * like every other provider (the provider's npm package + endpoint come
+ * Secret holding the Featherless API key. The provider key is hardcoded
+ * to `featherless`, so the key lives at `inference/keys/featherless`
+ * like every other provider's (the provider's npm package + endpoint come
  * from this plugin's `getModelProviders` descriptor, not from config).
+ * Changing it with `familiar secrets set` restarts the plugin.
  */
-const API_KEY_CONFIG = "inference.apiKeys.featherless";
+const API_KEY_SECRET = "inference/keys/featherless";
 
 /** 24 hours in milliseconds — refresh cadence + staleness window. */
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -45,11 +51,13 @@ let refreshTimer: NodeJS.Timeout | undefined;
 export default definePlugin({
     id: "featherless",
     host: {
-        restartOnConfigChange: [API_KEY_CONFIG],
+        secrets: [API_KEY_SECRET],
         start: async (ctx) => {
-            const apiKey = ctx.config.getString(API_KEY_CONFIG, null);
-            if (apiKey === null || apiKey.length === 0) {
-                ctx.logger.info("featherless API key unset; plugin inactive");
+            const apiKey = await readApiKey(ctx);
+            if (apiKey === undefined || apiKey.length === 0) {
+                ctx.logger.info(
+                    `featherless API key unset (secret ${API_KEY_SECRET}); plugin inactive`,
+                );
                 return;
             }
             store = new FeatherlessModels({
@@ -84,3 +92,18 @@ export default definePlugin({
         },
     },
 });
+
+/**
+ * @param ctx Host context.
+ * @returns The Featherless API key, or `undefined` when none is stored.
+ */
+async function readApiKey(ctx: HostContext): Promise<string | undefined> {
+    try {
+        return (await ctx.secrets.get(API_KEY_SECRET)).reveal();
+    } catch (error) {
+        if (error instanceof SecretNotFoundError) {
+            return undefined;
+        }
+        throw error;
+    }
+}

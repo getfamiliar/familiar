@@ -14,6 +14,7 @@ import type { MailApi } from "./Mail.js";
 import type { MailStyleTemplate } from "./MailStyleTemplate.js";
 import type { ModelMetaData, ModelProviderDescriptor } from "./ModelMetaData.js";
 import type { ScratchFile } from "./Scratch.js";
+import type { SecretsApi } from "./Secrets.js";
 import type { StepResultRow } from "./StepResult.js";
 import type { StorageApi } from "./Storage.js";
 import type { ToolLevel } from "./ToolLevel.js";
@@ -207,6 +208,12 @@ export interface HostContext {
      */
     readonly events: {
         emit(event: NewEvent, options?: EmitOptions): Promise<EmitHandle>;
+        /**
+         * Whether an event with this idempotency key is already on the
+         * bus (any state). For emitters that want to skip preparing a
+         * payload they already emitted; `emit` still rejects duplicates.
+         */
+        hasIdempotencyKey(idempotencyKey: string): Promise<boolean>;
     };
     /**
      * Prompt-assembly hooks.
@@ -542,6 +549,15 @@ export interface HostContext {
      */
     readonly web: WebApi;
     /**
+     * Encrypted secret store (see `docs/secrets.md`). Restricted to the
+     * name patterns the plugin declares in its manifest
+     * ({@link PluginHostManifest.secrets}); everything else is denied and
+     * logged. Values come wrapped in a `SecretValue` — call `reveal()` at
+     * the point of use. A plugin that backs the store with an external
+     * manager registers a `SecretProvider` during **`prepare()`**.
+     */
+    readonly secrets: SecretsApi;
+    /**
      * Read the per-mailbox style template the user (or the
      * extract-style handler) wrote at `data/mail/templates/<mailbox>/<name>.json`.
      * Used by mail provider implementations at send time to inject the
@@ -805,6 +821,14 @@ export interface PluginHostManifest {
      * in `prepare` / `start` instead of reading it per use.
      */
     restartOnConfigChange?: readonly string[];
+    /**
+     * Secret name patterns the plugin may read and write through
+     * `ctx.secrets` (e.g. `["ms365/*"]`; `*` matches any characters,
+     * including `/`). Access outside them is denied and logged. Plugins
+     * are only started once the secret store is unlocked, so
+     * `ctx.secrets` works from `start` on.
+     */
+    secrets?: readonly string[];
     /**
      * Synchronous, side-effect-light setup. Runs once per process start
      * and again on every plugin restart (config reload, after

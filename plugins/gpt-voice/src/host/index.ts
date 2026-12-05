@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { definePlugin, type HostContext, WebStaticAssets } from "@getfamiliar/shared";
+import { OPENAI_KEY_SECRET } from "./live/LiveCall.js";
 import { buildVoiceController } from "./VoiceController.js";
 import {
     CALL_SOCKET_PATH,
@@ -61,6 +62,7 @@ async function start(ctx: HostContext): Promise<void> {
             chat: ctx.chat,
             banners: ctx.banners,
             config: ctx.config,
+            secrets: ctx.secrets,
             logger: ctx.logger,
             get assistantName() {
                 return ctx.assistantName;
@@ -98,6 +100,7 @@ export default definePlugin({
     id: GPT_VOICE_PLUGIN_ID,
     workspaceTemplate: path.join(findPluginRoot(), "workspace-template"),
     host: {
+        secrets: [OPENAI_KEY_SECRET],
         start,
         stop,
         getEmittedEvents: () => [

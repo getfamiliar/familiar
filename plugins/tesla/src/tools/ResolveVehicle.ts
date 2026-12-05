@@ -40,7 +40,7 @@ export function requireSession(): TeslaSession {
     if (session === null) {
         throw new ToolError(
             "NO_TESLA_LOGIN",
-            "no Tesla login is active; run `familiar tesla login` and restart the daemon",
+            "no Tesla login is active; run `familiar tesla login`",
         );
     }
     return session;

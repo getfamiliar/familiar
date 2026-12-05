@@ -3,7 +3,7 @@ import { OwnerApiClient } from "./api/OwnerApiClient.js";
 import { OwnershipClient } from "./api/OwnershipClient.js";
 import { setActiveSession, type TeslaSession } from "./auth/ActiveSession.js";
 import { TeslaAuth } from "./auth/TeslaAuth.js";
-import { TokenStore, tokenFile } from "./auth/TokenStore.js";
+import { TESLA_AUTH_SECRET, TokenStore } from "./auth/TokenStore.js";
 import { readTeslaConfig } from "./Config.js";
 import { describeError } from "./ErrorText.js";
 import { DefaultVehicleStore, defaultVehicleFile } from "./state/DefaultVehicleStore.js";
@@ -21,7 +21,7 @@ import { cacheDirectory, VehicleDataCache } from "./state/VehicleDataCache.js";
  */
 export function buildTeslaSession(ctx: HostContext): TeslaSession {
     const config = readTeslaConfig(ctx);
-    const auth = new TeslaAuth(new TokenStore(tokenFile(ctx.dataDir)));
+    const auth = new TeslaAuth(new TokenStore(ctx.secrets));
     const tokenProvider = () => auth.getAccessToken();
     return {
         auth,
@@ -52,7 +52,7 @@ export async function startTeslaDaemon(ctx: HostContext): Promise<void> {
     if (tokens === null) {
         ctx.logger.info(
             "tesla: no login cached at " +
-                `${tokenFile(ctx.dataDir)}; run \`familiar tesla login\` to add one`,
+                `the secret store (${TESLA_AUTH_SECRET}); run \`familiar tesla login\` to add one`,
         );
         return;
     }

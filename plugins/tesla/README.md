@@ -4,7 +4,7 @@ Read-only access to the user's Tesla through the unofficial **Owner API**: vehic
 
 The Owner API was chosen over Tesla's official Fleet API because it needs no developer-app registration, no partner-account onboarding and no per-call billing — the user signs in once with their normal Tesla account and the plugin keeps a refresh token on the host.
 
-The plugin runs on operational defaults — no `tesla:` block in `config.yml` is required. Real enablement is gated on a cached login under `data/tesla/auth.json`; run `familiar tesla login` to add one.
+The plugin runs on operational defaults — no `tesla:` block in `config.yml` is required. Real enablement is gated on a stored login (secret `tesla/auth`); run `familiar tesla login` to add one.
 
 ## What the agent sees
 
@@ -53,7 +53,7 @@ Each PDF is staged as its own file under `/scratch/<event-id>/` with a per-call 
 familiar tesla login
 ```
 
-The command asks for the account e-mail, the password, and — when the account has multi-factor enabled — the authenticator code. **None of the three is ever written to disk**; they exist only as locals for the duration of the command. Only the resulting tokens are persisted, to `data/tesla/auth.json` at mode `0600`.
+The command asks for the account e-mail, the password, and — when the account has multi-factor enabled — the authenticator code. **None of the three is ever written to disk**; they exist only as locals for the duration of the command. Only the resulting tokens are persisted, encrypted in the secret store as `tesla/auth` (see `docs/secrets.md`); a running daemon picks them up at once.
 
 Tesla's SSO sits behind a WAF that frequently challenges scripted credential posts. When that happens the command doesn't fail — it prints the authorize URL and walks you through reading the code out of the browser instead:
 
@@ -81,7 +81,7 @@ than the address bar.
 
 The authorization code is parsed out of the pasted URL and redeemed with the same PKCE verifier the scripted attempt generated, so both paths end in the same token file.
 
-Restart the daemon afterwards so the running agent picks the login up.
+A running daemon picks the login up by itself (the command tells it which secret changed).
 
 ### 2. Verify
 

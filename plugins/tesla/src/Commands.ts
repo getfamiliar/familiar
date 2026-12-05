@@ -11,7 +11,7 @@ import {
     submitCredentials,
     verifyMfa,
 } from "./auth/PkceLogin.js";
-import { TokenStore, tokenFile } from "./auth/TokenStore.js";
+import { TokenStore } from "./auth/TokenStore.js";
 import { readTimezone } from "./Config.js";
 import { describeError } from "./ErrorText.js";
 import { buildTeslaSession } from "./TeslaDaemon.js";
@@ -55,7 +55,7 @@ function loginCommand(ctx: HostContext): CommandDef<any> {
             description: "Sign in to Tesla and cache the refresh token.",
         },
         async run() {
-            const store = new TokenStore(tokenFile(ctx.dataDir));
+            const store = new TokenStore(ctx.secrets);
             const existing = await store.read();
             if (existing !== null) {
                 writeMarkdown(
@@ -73,8 +73,7 @@ function loginCommand(ctx: HostContext): CommandDef<any> {
 
             writeMarkdown(
                 `Signed in as \`${email}\`.\n\n` +
-                    `Token cache: \`${store.filePath}\` (mode 0600).\n\n` +
-                    "Restart the daemon (`familiar start`) so the running agent picks it up.\n",
+                    `Stored in the secret store as \`${store.secretName}\`; the running daemon uses it from its next request.\n`,
             );
         },
     });
@@ -169,11 +168,11 @@ function logoutCommand(ctx: HostContext): CommandDef<any> {
     return defineCommand({
         meta: { name: "logout", description: "Remove the cached Tesla login." },
         async run() {
-            const store = new TokenStore(tokenFile(ctx.dataDir));
+            const store = new TokenStore(ctx.secrets);
             const removed = await store.clear();
             writeMarkdown(
                 removed
-                    ? `Logged out. Removed \`${store.filePath}\`.\n`
+                    ? `Logged out. Removed the secret \`${store.secretName}\`.\n`
                     : "No Tesla login to remove.\n",
             );
         },

@@ -43,6 +43,8 @@ import {
     type PromptPlaceholderRegistration,
     resolveAssistantName,
     type ScratchFile,
+    type SecretProvider,
+    type SecretsApi,
     StepResultBus,
     type StepResultUnsubscribe,
     type StorageApi,
@@ -58,6 +60,8 @@ import { inspectPidFile } from "../commands/pidfile.js";
 import type { MailStyleStore } from "../mail/MailStyleStore.js";
 import type { PluginMcpService } from "../mcp/PluginMcpService.js";
 import type { ResolvedProvider } from "../models/ProviderResolution.js";
+import type { SecretBroker } from "../secrets/SecretBroker.js";
+import type { SecretProviderRegistry } from "../secrets/SecretProviderRegistry.js";
 import { isEventEmissionAllowed } from "../utils/DevEventGate.js";
 import { readFamiliarVersion } from "../utils/FamiliarVersion.js";
 import type { WorkspaceWatcher } from "../utils/WorkspaceWatcher.js";
@@ -160,6 +164,15 @@ export interface HostContextImplDeps {
      */
     storage: StorageApi;
     /**
+     * Shared secret broker backing `ctx.secrets`. The context scopes it to
+     * {@link secretPatterns} under the plugin id as actor.
+     */
+    secretBroker: SecretBroker;
+    /** Shared registry backing `ctx.secrets.registerProvider`. */
+    secretProviders: SecretProviderRegistry;
+    /** The plugin's manifest `host.secrets` patterns (empty: no access). */
+    secretPatterns: readonly string[];
+    /**
      * Whether the daemon runs in dev mode (`isDevMode()`). Gates
      * `ctx.mail.emitMailEvent` via {@link isEventEmissionAllowed}.
      */
@@ -244,6 +257,10 @@ export class HostContextImpl implements HostContext {
     readonly events = {
         emit: (event: NewEvent, options?: EmitOptions): Promise<EmitHandle> =>
             this.emitAndAwait(event, options),
+        hasIdempotencyKey: async (idempotencyKey: string): Promise<boolean> => {
+            const conn = await this.deps.ensureConnection();
+            return new EventBus(conn).hasIdempotencyKey(idempotencyKey);
+        },
     };
 
     readonly prompt = {
@@ -336,6 +353,19 @@ export class HostContextImpl implements HostContext {
     readonly storage: StorageApi = {
         registerProvider: (provider) => this.deps.storage.registerProvider(provider),
     };
+
+    get secrets(): SecretsApi {
+        const scoped = this.deps.secretBroker.forActor(
+            this.deps.pluginId,
+            this.deps.secretPatterns,
+        );
+        return {
+            ...scoped,
+            registerProvider: (provider: SecretProvider): void => {
+                this.deps.secretProviders.registerPluginProvider(this.deps.pluginId, provider);
+            },
+        };
+    }
 
     readonly web: WebApi = {
         registerTrustedProxy: (registration: TrustedProxyRegistration): void => {

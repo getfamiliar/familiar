@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import path from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { SecretValue } from "@getfamiliar/shared";
 import { TeslaAuth } from "../auth/TeslaAuth.js";
-import { TokenStore, tokenFile } from "../auth/TokenStore.js";
+import { TESLA_AUTH_SECRET, TokenStore } from "../auth/TokenStore.js";
 import { OwnerApiClient } from "./OwnerApiClient.js";
 
 /**
- * Live smoke test against the real Owner API. It runs only when this
- * checkout actually holds a Tesla login (`data/tesla/auth.json`) — on
- * CI and on a fresh clone it skips, so `npm test` stays hermetic.
+ * Live smoke test against the real Owner API. The login lives in the
+ * secret store, which a unit test can't open, so the test runs only when
+ * `FAMILIAR_TESLA_AUTH_JSON` holds the login JSON (e.g. from
+ * `familiar secrets show tesla/auth`); on CI and on a fresh clone it
+ * skips, so `npm test` stays hermetic.
  *
  * Assertions are structural and about durable properties of the
  * account (a VIN is 17 characters, ids are non-empty), never about a
@@ -20,19 +20,25 @@ import { OwnerApiClient } from "./OwnerApiClient.js";
  * Only the vehicle *list* is touched: it answers for sleeping cars,
  * so running the suite never wakes anything or costs battery.
  */
-const PROJECT_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..", "..", "..");
-const DATA_DIR = path.join(PROJECT_ROOT, "data");
-
 describe("OwnerApiClient (live)", () => {
     it("lists the account's vehicles", async (t) => {
-        const file = tokenFile(DATA_DIR);
-        if (!existsSync(file)) {
-            t.skip(`no Tesla login at ${file} — run \`familiar tesla login\``);
+        const authJson = process.env.FAMILIAR_TESLA_AUTH_JSON;
+        if (authJson === undefined || authJson === "") {
+            t.skip("set FAMILIAR_TESLA_AUTH_JSON to the tesla/auth secret to run this test");
             return;
         }
-        const auth = new TeslaAuth(new TokenStore(file));
+        let stored = authJson;
+        const secrets = {
+            get: async () => new SecretValue(stored),
+            set: async (_name: string, value: string) => {
+                stored = value;
+            },
+            delete: async () => {},
+            list: async () => [{ name: TESLA_AUTH_SECRET, approval: "never" as const }],
+        };
+        const auth = new TeslaAuth(new TokenStore(secrets));
         if ((await auth.load()) === null) {
-            t.skip("Tesla token file is unreadable or malformed");
+            t.skip("FAMILIAR_TESLA_AUTH_JSON is malformed");
             return;
         }
 

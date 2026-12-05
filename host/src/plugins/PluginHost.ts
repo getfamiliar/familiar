@@ -10,7 +10,16 @@ import type {
     PluginTool,
     PostgresConnection,
 } from "@getfamiliar/shared";
-import { EventBus, ModelNotSupported, TOPIC_PATTERN } from "@getfamiliar/shared";
+import {
+    EventBus,
+    isSecretNameAllowed,
+    isValidSecretPattern,
+    ModelNotSupported,
+    type PluginSecrets,
+    SecretAccessDeniedError,
+    SecretNotFoundError,
+    TOPIC_PATTERN,
+} from "@getfamiliar/shared";
 import { defineCommand } from "citty";
 import { type Bootstrap, isDevMode } from "../Bootstrap.js";
 import { readBastionTokenFile } from "../bastion/BastionToken.js";
@@ -28,10 +37,18 @@ import { buildMailStyleTools } from "../mail/MailStyleTools.js";
 import { buildMailTools } from "../mail/MailTools.js";
 import { McpRegistry } from "../mcp/McpRegistry.js";
 import { PluginMcpService } from "../mcp/PluginMcpService.js";
+import { inferenceKeyName, listInferenceProviderKeys } from "../models/InferenceKeys.js";
 import { ModelMetadataService } from "../models/ModelMetadataService.js";
 import type { ResolvedProvider } from "../models/ProviderResolution.js";
 import { buildReflectionTools } from "../reflection/ReflectionTools.js";
 import { isConfigKeyOverlapping } from "../reload/ConfigDiff.js";
+import { requestDaemonReload } from "../reload/ReloadClient.js";
+import { createSecretStore, hostSecrets, type SecretStore } from "../secrets/SecretStore.js";
+import {
+    type CliDatabase,
+    ensureCliUnlocked,
+    openCliDatabase,
+} from "../secrets/SecretsCliSupport.js";
 import { parseStorageSettings } from "../storage/StorageConfig.js";
 import { StorageRegistry } from "../storage/StorageRegistry.js";
 import { StorageService } from "../storage/StorageService.js";
@@ -121,6 +138,17 @@ export class PluginHost {
     private readonly mailSafety: MailSafety;
     private readonly mailStyleStore: MailStyleStore;
     private readonly storageRegistry: StorageRegistry;
+    /**
+     * Secrets this process changed. One-shot plugin commands report them
+     * to a running daemon when they finish (see {@link wrapForExit}).
+     */
+    private readonly changedSecrets = new Set<string>();
+    /** Whether a one-shot plugin command runs (only then {@link changedSecrets} collects). */
+    private isCollectingChangedSecrets = false;
+    /** Postgres a one-shot plugin command opened for its secrets (see {@link openSecretsForCommand}). */
+    private commandDatabase: CliDatabase | undefined;
+    /** Built lazily on first use (reads `secrets.unlock`), see {@link secretStore}. */
+    private secretStoreInstance: SecretStore | undefined;
     private readonly storageService: StorageService;
     private readonly promptAppenderRegistry: PromptAppenderRegistry;
     private readonly promptPlaceholderRegistry: PromptPlaceholderRegistry;
@@ -308,20 +336,29 @@ export class PluginHost {
     /**
      * Resolve a configured provider key into the concrete
      * {@link ResolvedProvider} the reverse proxy and container need:
-     * its api key (from `inference.apiKeys.<key>`) joined with the
+     * its api key (secret `inference/keys/<key>`) joined with the
      * provider-level metadata (`npmPackage` / `apiEndpoint`) from
      * models.dev or a plugin descriptor.
      *
-     * Returns `undefined` when the key has no api key configured or
+     * Returns `undefined` when the key has no api key stored or
      * doesn't resolve to a known provider — callers (startup validation)
      * turn that into a clear error; `ctx.inference.resolveProvider`
      * forwards it to plugins as a soft miss.
      *
-     * @param key Provider key as used under `inference.apiKeys.<key>`.
+     * @param key Provider id, e.g. `featherless`.
+     * @throws SecretsLockedError when the secret store is locked.
      */
     async resolveProvider(key: string): Promise<ResolvedProvider | undefined> {
-        const apiKey = this.config.getString(`inference.apiKeys.${key}`, null);
-        if (apiKey === null || apiKey.length === 0) {
+        let apiKey: string;
+        try {
+            apiKey = (await this.inferenceSecrets().get(inferenceKeyName(key))).reveal();
+        } catch (error) {
+            if (error instanceof SecretNotFoundError || error instanceof SecretAccessDeniedError) {
+                return undefined;
+            }
+            throw error;
+        }
+        if (apiKey.length === 0) {
             return undefined;
         }
         const meta = await this.modelMetadataService.lookupProvider(key);
@@ -329,6 +366,19 @@ export class PluginHost {
             return undefined;
         }
         return { key, apiKey, npmPackage: meta.npmPackage, apiEndpoint: meta.apiEndpoint };
+    }
+
+    /**
+     * @returns The ids of the inference providers that have an API key in
+     *   the secret store (`inference/keys/<id>`), sorted.
+     */
+    async listInferenceProviders(): Promise<string[]> {
+        return listInferenceProviderKeys(this.inferenceSecrets());
+    }
+
+    /** @returns The secret facade of the host's inference component. */
+    private inferenceSecrets(): PluginSecrets {
+        return hostSecrets(this.secretStore, "inference");
     }
 
     /**
@@ -511,6 +561,30 @@ export class PluginHost {
         return this.storageService;
     }
 
+    /**
+     * The secret store (vault, broker, providers) backing every plugin's
+     * `ctx.secrets`, on this host's shared postgres connection. Built on
+     * first access; the daemon opens / unlocks its vault at boot.
+     *
+     * @throws Error on an invalid `secrets.unlock`.
+     */
+    get secretStore(): SecretStore {
+        if (this.secretStoreInstance === undefined) {
+            this.secretStoreInstance = createSecretStore({
+                boot: this.boot,
+                config: this.config,
+                connect: () => this.ensureConnection(),
+                log: this.log.child({ component: "secrets" }),
+                onChanged: (name) => {
+                    if (this.isCollectingChangedSecrets) {
+                        this.changedSecrets.add(name);
+                    }
+                },
+            });
+        }
+        return this.secretStoreInstance;
+    }
+
     /** The storage provider registry backing every plugin's `ctx.storage`. */
     get storageProviders(): StorageRegistry {
         return this.storageRegistry;
@@ -586,6 +660,15 @@ export class PluginHost {
             return;
         }
         for (const plugin of this.plugins) {
+            const invalidPattern = findInvalidSecretPattern(plugin);
+            if (invalidPattern !== undefined) {
+                this.disablePlugin(
+                    plugin.id,
+                    "prepare",
+                    new Error(`manifest declares the invalid secret pattern "${invalidPattern}"`),
+                );
+                continue;
+            }
             if (!plugin.host?.prepare) {
                 continue;
             }
@@ -734,30 +817,38 @@ export class PluginHost {
      * {@link import("@getfamiliar/shared").PluginHostManifest.restartOnConfigChange}
      * subtrees changed. A plugin added to the config for the first time
      * (e.g. `telegram.botToken` set via chat) starts here, without a
-     * daemon restart. Plugins are restarted one after another in
+     * daemon restart. Also restarts plugins whose manifest `secrets`
+     * patterns cover a secret the user changed (`familiar secrets
+     * set|delete`). Plugins are restarted one after another in
      * registration order.
      *
      * @param changedKeys Dotted config paths the reload changed.
+     * @param changedSecrets Secret names the user changed.
      * @returns Which plugins restarted, failed, or need a daemon restart.
      */
-    async reloadPluginsForConfigChange(
+    async reloadPluginsForChanges(
         changedKeys: readonly string[],
+        changedSecrets: readonly string[] = [],
     ): Promise<PluginReloadReport> {
         const restarted: string[] = [];
         const failed: { pluginId: string; message: string }[] = [];
         const needsDaemonRestart: string[] = [];
         for (const plugin of this.plugins) {
             const watched = [plugin.id, ...(plugin.host?.restartOnConfigChange ?? [])];
-            const isAffected = changedKeys.some((key) =>
-                watched.some((prefix) => isConfigKeyOverlapping(key, prefix)),
-            );
+            const isAffected =
+                changedKeys.some((key) =>
+                    watched.some((prefix) => isConfigKeyOverlapping(key, prefix)),
+                ) ||
+                changedSecrets.some((name) =>
+                    isSecretNameAllowed(name, plugin.host?.secrets ?? []),
+                );
             if (!isAffected || !plugin.host) {
                 continue;
             }
             if (this.isPluginRunning(plugin.id) && plugin.host.start && !plugin.host.stop) {
                 needsDaemonRestart.push(plugin.id);
                 this.log.warn(
-                    `plugin "${plugin.id}" config changed, but the plugin has no stop hook — restart the daemon to apply it`,
+                    `plugin "${plugin.id}" config or secrets changed, but the plugin has no stop hook — restart the daemon to apply it`,
                 );
                 continue;
             }
@@ -821,6 +912,7 @@ export class PluginHost {
         this.mailRegistry.unregisterPlugin(plugin.id);
         this.calendarRegistry.unregisterPlugin(plugin.id);
         this.storageRegistry.unregisterPlugin(plugin.id);
+        this.secretStoreInstance?.providers.unregisterPlugin(plugin.id);
         this.promptAppenderRegistry.unregisterPlugin(plugin.id);
         this.promptPlaceholderRegistry.unregisterPlugin(plugin.id);
         this.trustedProxyRegistry.unregisterPlugin(plugin.id);
@@ -994,12 +1086,24 @@ export class PluginHost {
             }
         }
         await this.mcpService.close();
-        if (!this.connection) {
-            return;
+        await this.closeConnection();
+    }
+
+    /**
+     * Close the shared postgres connection, if it was opened. Used on its
+     * own when the daemon stops before any plugin started (e.g. while the
+     * secret store is still locked), where {@link close} would run stop
+     * hooks of plugins that never started.
+     */
+    async closeConnection(): Promise<void> {
+        if (this.connection) {
+            const conn = this.connection;
+            this.connection = undefined;
+            await conn.close();
         }
-        const conn = this.connection;
-        this.connection = undefined;
-        await conn.close();
+        const database = this.commandDatabase;
+        this.commandDatabase = undefined;
+        await database?.close();
     }
 
     /**
@@ -1022,6 +1126,10 @@ export class PluginHost {
             calendar: this.calendarService,
             mail: this.mailRegistry,
             storage: this.storageRegistry,
+            secretBroker: this.secretStore.broker,
+            secretProviders: this.secretStore.providers,
+            secretPatterns:
+                this.plugins.find((plugin) => plugin.id === pluginId)?.host?.secrets ?? [],
             devMode: isDevMode(),
             mailStyleStore: this.mailStyleStore,
             promptAppenderRegistry: this.promptAppenderRegistry,
@@ -1090,15 +1198,72 @@ export class PluginHost {
                     await this.close();
                     throw failure.error;
                 }
+                this.isCollectingChangedSecrets = true;
+                await this.openSecretsForCommand(pluginId);
                 const stopWatcher = this.startDaemonPidfileWatcher();
                 try {
                     return await (original as (c: typeof ctx) => unknown)(ctx);
                 } finally {
                     stopWatcher();
+                    await this.reportChangedSecrets();
                     await this.close();
                 }
             },
         });
+    }
+
+    /**
+     * Give a plugin's one-shot CLI command a usable `ctx.secrets` when the
+     * plugin declares secrets: reach postgres (the daemon's, or one this
+     * command starts and stops itself, see {@link openCliDatabase}) and
+     * open this process's vault the same way the CLI does — on a terminal
+     * asking for the passphrase when mode `reboot` has no cached key. A
+     * failure is logged; `ctx.secrets` then throws `SecretsLockedError`
+     * at the first access, which names the fix.
+     *
+     * @param pluginId The plugin whose command runs.
+     */
+    private async openSecretsForCommand(pluginId: string): Promise<void> {
+        const plugin = this.plugins.find((candidate) => candidate.id === pluginId);
+        if ((plugin?.host?.secrets ?? []).length === 0) {
+            return;
+        }
+        try {
+            this.commandDatabase = await openCliDatabase(
+                this.boot,
+                this.config.getString("core.postgresPassword"),
+            );
+            await ensureCliUnlocked(this.secretStore);
+        } catch (error) {
+            this.log.warn(
+                `secret store not available for "${pluginId}" commands: ${error instanceof Error ? error.message : String(error)}`,
+            );
+        }
+    }
+
+    /**
+     * Tell a running daemon about secrets this command changed (e.g. a
+     * `login` that stored a token), so it restarts the plugins declaring
+     * them — the same path as `familiar secrets set`. Failures are logged.
+     */
+    private async reportChangedSecrets(): Promise<void> {
+        const names = [...this.changedSecrets];
+        this.changedSecrets.clear();
+        if (names.length === 0 || inspectPidFile(this.boot.pidFile).kind !== "alive") {
+            return;
+        }
+        try {
+            const report = await requestDaemonReload(this.boot, names);
+            if (report !== null && report.errors.length > 0) {
+                this.log.warn(
+                    `the running daemon did not apply the changed secrets (${names.join(", ")}): ${report.errors.join("; ")}`,
+                );
+            }
+        } catch (error) {
+            this.log.warn(
+                `could not tell the running daemon about the changed secrets (${names.join(", ")}): ${error instanceof Error ? error.message : String(error)} — run "familiar config reload"`,
+            );
+        }
     }
 
     /**
@@ -1201,4 +1366,12 @@ function disabledPluginTool(
             );
         },
     };
+}
+
+/**
+ * @param plugin A loaded plugin.
+ * @returns The first malformed `host.secrets` pattern, or `undefined`.
+ */
+function findInvalidSecretPattern(plugin: PluginManifest): string | undefined {
+    return plugin.host?.secrets?.find((pattern) => !isValidSecretPattern(pattern));
 }

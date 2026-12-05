@@ -4,12 +4,15 @@ import { parse } from "yaml";
 import { lintMcpConfigFile } from "../mcp/McpConfigLoader.js";
 import type { McpGateway } from "../mcp/McpGateway.js";
 import type { McpDiff, McpRegistry } from "../mcp/McpRegistry.js";
+import { mcpIdOfSecret } from "../mcp/McpSecrets.js";
+import { defaultProviderError } from "../models/InferenceKeys.js";
 import { validateConfiguredProviders } from "../models/ProviderResolution.js";
 import type { PluginHost, PluginReloadReport } from "../plugins/PluginHost.js";
 import type { PluginToolsRegistry } from "../plugins/ToolsRegistry.js";
 import { lintStorageStatic } from "../storage/StorageConfig.js";
 import { lintConfigFile } from "../utils/ConfigLinter.js";
 import type { HostConfigService } from "../utils/ConfigService.js";
+import { TRUSTED_PROXY_SECRET_PREFIX } from "../web/auth/WebAuth.js";
 import { diffConfigLeaves, isConfigKeyOverlapping } from "./ConfigDiff.js";
 
 /**
@@ -21,10 +24,11 @@ import { diffConfigLeaves, isConfigKeyOverlapping } from "./ConfigDiff.js";
  */
 export const RESTART_ONLY_CONFIG_KEYS: readonly string[] = [
     "core.postgresPassword",
-    "core.bastionToken",
     "core.writablePaths",
     "core.logRetentionDays",
     "python.packages",
+    "secrets.unlock",
+    "secrets.provider",
 ];
 
 /** Dependencies of the {@link DaemonReloader}; all owned by the daemon `start` command. */
@@ -120,16 +124,22 @@ export class DaemonReloader {
     /**
      * Validate and apply both config files.
      *
+     * @param options.changedSecrets Secret names the user changed since
+     *   the last reload (`familiar secrets set|delete`): inference is
+     *   rebuilt anyway; `webserver/*` restarts the webserver, `mcp/<id>/*`
+     *   rebuilds that MCP, and plugins whose manifest patterns cover a
+     *   name restart.
      * @returns What changed, what needs a restart, and any errors.
      */
-    reload(): Promise<ReloadReport> {
-        const run = this.queue.then(() => this.reloadNow());
+    reload(options: { readonly changedSecrets?: readonly string[] } = {}): Promise<ReloadReport> {
+        const changedSecrets = options.changedSecrets ?? [];
+        const run = this.queue.then(() => this.reloadNow(changedSecrets));
         this.queue = run.catch(() => undefined);
         return run;
     }
 
     /** Worker for {@link reload}; runs with the queue held. */
-    private async reloadNow(): Promise<ReloadReport> {
+    private async reloadNow(changedSecrets: readonly string[]): Promise<ReloadReport> {
         const { deps } = this;
         const errors = await this.validate();
         if (errors.length > 0) {
@@ -160,15 +170,22 @@ export class DaemonReloader {
         }
         let plugins = NO_PLUGIN_CHANGES;
         await this.step("plugin restarts", warnings, async () => {
-            plugins = await deps.pluginHost.reloadPluginsForConfigChange(appliedKeys);
+            plugins = await deps.pluginHost.reloadPluginsForChanges(appliedKeys, changedSecrets);
         });
         let mcp = NO_MCP_CHANGES;
         await this.step("mcp.yml", warnings, async () => {
-            mcp = deps.mcpRegistry.reload();
+            mcp = withSecretChangedMcps(
+                deps.mcpRegistry.reload(),
+                changedSecrets,
+                (id) => deps.mcpRegistry.get(id) !== undefined,
+            );
             await deps.mcpGateway.applyDiff(mcp);
             await deps.pluginHost.mcp.invalidate([...mcp.removed, ...mcp.changed]);
         });
-        if (appliedKeys.some((key) => isConfigKeyOverlapping(key, "webserver"))) {
+        if (
+            appliedKeys.some((key) => isConfigKeyOverlapping(key, "webserver")) ||
+            changedSecrets.some((name) => name.startsWith(TRUSTED_PROXY_SECRET_PREFIX))
+        ) {
             await this.step("webserver", warnings, () => deps.applyWebServer());
         }
         await this.step("container config", warnings, () => deps.publishContainerConfig());
@@ -216,11 +233,20 @@ export class DaemonReloader {
         errors.push(...lint.errors.map((e) => `config.yml: ${e}`));
         if (lint.ok) {
             const tree = readConfigTree(deps.configFile);
-            const apiKeys = readMapping(tree, "inference.apiKeys");
-            const providerErrors = await validateConfiguredProviders(Object.keys(apiKeys), (key) =>
+            const providerKeys = await deps.pluginHost.listInferenceProviders();
+            const providerErrors = await validateConfiguredProviders(providerKeys, (key) =>
                 deps.pluginHost.modelMetadata.lookupProvider(key),
             );
-            errors.push(...providerErrors.map((e) => `config.yml: ${e}`));
+            const defaultProvider = readPath(tree, "inference.defaultProvider");
+            const defaultProblem =
+                typeof defaultProvider === "string"
+                    ? defaultProviderError(defaultProvider, providerKeys)
+                    : null;
+            errors.push(
+                ...[...providerErrors, ...(defaultProblem === null ? [] : [defaultProblem])].map(
+                    (e) => `inference: ${e}`,
+                ),
+            );
         }
 
         const mcpLint = lintMcpConfigFile(deps.mcpConfigFile);
@@ -316,21 +342,40 @@ function readConfigTree(configFile: string): Record<string, unknown> {
 }
 
 /**
- * Read a mapping at a dotted path of a parsed tree.
+ * Add the MCPs whose `mcp/<id>/…` secrets changed to a registry diff, so
+ * their transports are rebuilt with the new values.
+ *
+ * @param diff The `mcp.yml` diff.
+ * @param changedSecrets Changed secret names.
+ * @param isKnown Whether an MCP id exists in the registry.
+ * @returns The extended diff.
+ */
+function withSecretChangedMcps(
+    diff: McpDiff,
+    changedSecrets: readonly string[],
+    isKnown: (id: string) => boolean,
+): McpDiff {
+    const ids = changedSecrets
+        .map(mcpIdOfSecret)
+        .filter((id): id is string => id !== undefined && isKnown(id))
+        .filter((id) => !diff.added.includes(id) && !diff.changed.includes(id));
+    return ids.length === 0 ? diff : { ...diff, changed: [...diff.changed, ...new Set(ids)] };
+}
+
+/**
+ * Read the value at a dotted path of a parsed tree.
  *
  * @param tree Parsed config root.
  * @param key Dotted path.
- * @returns The mapping, or an empty object when absent or not a mapping.
+ * @returns The value, or `undefined` when absent.
  */
-function readMapping(tree: Record<string, unknown>, key: string): Record<string, unknown> {
+function readPath(tree: Record<string, unknown>, key: string): unknown {
     let cursor: unknown = tree;
     for (const segment of key.split(".")) {
         if (cursor === null || typeof cursor !== "object" || Array.isArray(cursor)) {
-            return {};
+            return undefined;
         }
         cursor = (cursor as Record<string, unknown>)[segment];
     }
-    return cursor !== null && typeof cursor === "object" && !Array.isArray(cursor)
-        ? (cursor as Record<string, unknown>)
-        : {};
+    return cursor;
 }

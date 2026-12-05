@@ -20,7 +20,7 @@ The host itself does **not** join the tailnet. The node runs in userspace networ
 3. Start the daemon (`familiar start`), or restart it if it is already running.
 4. Run `familiar tailscale login`, open the printed URL, and approve the device. The command waits and then prints the web UI URL.
 
-For an unattended first login, set an [auth key](https://tailscale.com/kb/1085/auth-keys) instead: `familiar config set tailscale.authKey` prompts for it with hidden input. The key is only used for the first login, after which the node state in `data/tailscale/state/` is reused.
+For an unattended first login, store an [auth key](https://tailscale.com/kb/1085/auth-keys) instead: `familiar secrets set tailscale/auth-key` prompts for it with hidden input (see `docs/secrets.md`). The key is only used for the first login, after which the node state in `data/tailscale/state/` is reused.
 
 ## Commands
 
@@ -55,7 +55,7 @@ browser ──HTTPS──▶ tailscale serve :443 ──▶ Caddy 127.0.0.1:1808
                     sets the real ones)
 ```
 
-A second container, `familiar-tailscale-proxy` (Caddy, pinned by digest), shares the network namespace of `familiar-tailscale` and listens only on its `127.0.0.1`. It forwards to the webserver and adds the plugin's secret (generated once into `data/tailscale/proxy-secret`, mode 0600). In `prepare` the plugin registers that secret with the webserver as a trusted proxy (`ctx.web.registerTrustedProxy`), the same contract as a user-configured `webserver.auth.trustedProxies` entry. Because Caddy has no interface on `familiar-net`, neither the agent nor any MCP container can reach it and forge the headers.
+A second container, `familiar-tailscale-proxy` (Caddy, pinned by digest), shares the network namespace of `familiar-tailscale` and listens only on its `127.0.0.1`. It forwards to the webserver and adds the plugin's secret, which is random per plugin start, lives only in RAM and reaches Caddy through its container environment (the Caddyfile only references it). In `prepare` the plugin registers that secret with the webserver as a trusted proxy (`ctx.web.registerTrustedProxy`), the same contract as a user-configured `webserver.auth.trustedProxies` entry. Because Caddy has no interface on `familiar-net`, neither the agent nor any MCP container can reach it and forge the headers.
 
 The mechanism is described in general terms, as a guide for similar plugins, in [docs/plugins/proxy-plugins.md](../../docs/plugins/proxy-plugins.md).
 
@@ -64,6 +64,6 @@ The mechanism is described in general terms, as a guide for similar plugins, in 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `tailscale.hostname` | `familiar` | Device name → `https://<hostname>.<tailnet>.ts.net/`. |
-| `tailscale.authKey` | – | Optional auth key for an unattended first login (secret). |
+| secret `tailscale/auth-key` | – | Optional auth key for an unattended first login, in the secret store (`familiar secrets set tailscale/auth-key`). |
 
 Changing `tailscale.*` or `webserver.enabled` / `port` / `host` restarts the plugin on `familiar config reload`, which also regenerates the serve config.

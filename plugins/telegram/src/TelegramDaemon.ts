@@ -2,7 +2,12 @@ import {
     formatTranscribedVoiceMessage,
     transcribeAudio,
 } from "@getfamiliar/plugin-transcribe-whisper";
-import { type EmitHandle, EVENT_PRIORITY, type HostContext } from "@getfamiliar/shared";
+import {
+    type EmitHandle,
+    EVENT_PRIORITY,
+    type HostContext,
+    SecretNotFoundError,
+} from "@getfamiliar/shared";
 import { Bot, type Context, GrammyError, HttpError } from "grammy";
 import telegramifyMarkdown from "telegramify-markdown";
 
@@ -36,20 +41,40 @@ export interface TelegramConfig {
     readonly authorizedUserId: number | null;
 }
 
+/** Secret holding the bot token (from @BotFather). */
+export const BOT_TOKEN_SECRET = "telegram/bot-token";
+
+/** Former config key of the token; only checked to warn about a leftover. */
+const LEGACY_BOT_TOKEN_KEY = "telegram.botToken";
+
 /**
- * Read the plugin's configuration from `ctx.config`. Returns `null`
- * when `telegram.botToken` is absent so the plugin self-disables
- * rather than bringing the host down.
+ * Read the plugin's configuration: the bot token from the secret store,
+ * the authorized user id from `ctx.config`. Returns `null` when no token
+ * is stored so the plugin self-disables rather than bringing the host
+ * down.
  *
  * The user id is optional and tolerates malformed input by falling
- * back to discovery mode (`authorizedUserId: null`), matching the
- * pre-config-service env-parsing behavior.
+ * back to discovery mode (`authorizedUserId: null`).
  *
  * @returns Config object, or `null` when the bot should not start.
+ * @throws SecretsLockedError when the secret store is locked.
  */
-export function readTelegramConfig(ctx: HostContext): TelegramConfig | null {
-    const token = ctx.config.getString("telegram.botToken", null);
-    if (!token) {
+export async function readTelegramConfig(ctx: HostContext): Promise<TelegramConfig | null> {
+    if (ctx.config.getValue(LEGACY_BOT_TOKEN_KEY) !== undefined) {
+        ctx.logger.warn(
+            `telegram: ${LEGACY_BOT_TOKEN_KEY} in config/config.yml is ignored — store the token with "familiar secrets set ${BOT_TOKEN_SECRET}" and delete the key`,
+        );
+    }
+    let token: string;
+    try {
+        token = (await ctx.secrets.get(BOT_TOKEN_SECRET)).reveal();
+    } catch (error) {
+        if (error instanceof SecretNotFoundError) {
+            return null;
+        }
+        throw error;
+    }
+    if (token === "") {
         return null;
     }
     const userIdRaw = ctx.config.getNumber("telegram.authorizedUserId", null);
@@ -98,14 +123,16 @@ export async function stopTelegramDaemon(): Promise<void> {
  * on a never-resolving promise. Errors during long-polling are caught
  * and logged; the host stays up regardless.
  *
- * Self-disables (returns early after a log line) when
- * `telegram.botToken` is unset in `config/config.yml`, so users
- * without telegram configured see no impact.
+ * Self-disables (returns early after a log line) when the secret
+ * `telegram/bot-token` is not stored, so users without telegram
+ * configured see no impact.
  */
 export async function startTelegramDaemon(ctx: HostContext): Promise<void> {
-    const config = readTelegramConfig(ctx);
+    const config = await readTelegramConfig(ctx);
     if (!config) {
-        ctx.logger.info("telegram disabled: telegram.botToken not set in config/config.yml");
+        ctx.logger.info(
+            `telegram disabled: no bot token stored (familiar secrets set ${BOT_TOKEN_SECRET})`,
+        );
         return;
     }
     const { token, authorizedUserId } = config;

@@ -2,6 +2,7 @@ import type { HostContext } from "@getfamiliar/shared";
 import { type CommandDef, defineCommand } from "citty";
 import { Bot, GrammyError } from "grammy";
 import {
+    BOT_TOKEN_SECRET,
     readTelegramConfig,
     sendWithMarkdownFallback,
     splitForTelegram,
@@ -32,10 +33,10 @@ function statusCommand(ctx: HostContext) {
             description: "Show Telegram plugin configuration and bot identity.",
         },
         async run() {
-            const config = readTelegramConfig(ctx);
+            const config = await readTelegramConfig(ctx);
             if (!config) {
                 process.stdout.write(
-                    "Telegram disabled: telegram.botToken not set in config/config.yml.\n",
+                    `Telegram disabled: no bot token stored — run "familiar secrets set ${BOT_TOKEN_SECRET}".\n`,
                 );
                 return;
             }
@@ -87,10 +88,10 @@ function sendCommand(ctx: HostContext) {
             },
         },
         async run({ args }) {
-            const config = readTelegramConfig(ctx);
+            const config = await readTelegramConfig(ctx);
             if (!config) {
                 process.stderr.write(
-                    "Telegram disabled: telegram.botToken not set in config/config.yml.\n",
+                    `Telegram disabled: no bot token stored — run "familiar secrets set ${BOT_TOKEN_SECRET}".\n`,
                 );
                 process.exit(1);
             }

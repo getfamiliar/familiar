@@ -7,8 +7,8 @@ calendars they have delegated access to. Group calendars and team / Microsoft
 365 Group calendars are **not supported** (a different Graph surface).
 
 The plugin runs on operational defaults — no `ms365:` block in `config.yml` is
-required. Real enablement is gated on at least one cached login under
-`data/ms365/auth/`; run `familiar ms365 login` to add one.
+required. Real enablement is gated on at least one login in the secret store
+(`ms365/token-cache/<upn>`); run `familiar ms365 login` to add one.
 
 ## What the agent sees
 
@@ -103,16 +103,22 @@ characters, malformed shape, etc.) the field carries the safe sentinel
 
 Idempotency key: `mail:new:ms365:<mailbox>:<internetMessageId>` (mailbox address lowercased). The bus rejects duplicates, so each mail produces at most one event per mailbox ever — across re-polls, delta-link resets, and daemon restarts. The same mail arriving in several polled mailboxes (e.g. your own and a shared one) is processed once in each.
 
+### Missed mails (reconciliation)
+
+The Graph delta stream occasionally skips a change; once the cursor moved past it, the mail never arrives as an event. With `ms365.mail.reconcileInterval` set (e.g. `60`), the plugin additionally lists the inbox messages received within the last `reconcileLookbackHours` directly and emits `mail:new:ms365` for every one the bus has never seen (`reconcile found a mail the delta stream missed …` in the log). Mails younger than two polling intervals are left to the delta poller. Known mails cost one database lookup each, attachments are only fetched for missed ones.
+
+It is **off by default**: every scan lists every inbox mail of the window, which is a lot of Graph traffic for an inbox where hundreds of mails arrive per day. A scan checks at most the newest 500 mails per mailbox and says so in the log when it stops there.
+
 ## Setting up
 
 ### 1. About the bundled app
 
 The plugin ships with a hard-coded **multi-tenant Public Client** Entra ID app
 that the project owns. Tokens are minted against your tenant and stay in
-`data/ms365/auth/<upn>.json` on this machine — the app owner has no way to
+the encrypted secret store (`ms365/token-cache/<upn>`) on this machine — the app owner has no way to
 read your tenant data, because all access goes through Microsoft Graph using a
-token only your device has. The token cache file is written with mode `0o600`
-and is gitignored.
+token only your device has. The cache is encrypted; only the host process can
+decrypt it (see `docs/secrets.md`).
 
 If you'd rather not trust the bundled app at all, register your own (see
 "Bring your own app" below) and set `ms365.clientId` / `ms365.tenantId` in
@@ -129,7 +135,7 @@ same set.
 |--------------------------------|----------------------------------------------------------------------------------------|
 | `email`                        | OpenID-Connect sign-in scope; gives the plugin the user's primary email address.       |
 | `User.Read`                    | OpenID-Connect sign-in scope; reads the signed-in user's profile (UPN, display name).  |
-| `offline_access`               | Mints the refresh token msal-node caches under `data/ms365/auth/<upn>.json`.           |
+| `offline_access`               | Mints the refresh token msal-node caches in the secret `ms365/token-cache/<upn>`.      |
 | `Mail.Read`                    | Read messages in the signed-in user's mailbox during inbox polling.                    |
 | `Mail.Read.Shared`             | Same, for shared mailboxes the user has delegated read access to.                      |
 | `Mail.ReadWrite`               | Move messages between folders, create drafts in the signed-in user's mailbox.          |
@@ -154,8 +160,12 @@ familiar ms365 login
 
 The CLI prints a Microsoft device-code URL and a short code; visit the URL on
 any browser-equipped device, paste the code, sign in, and grant consent. The
-plugin writes the token cache to `data/ms365/auth/<your-upn>.json` and the
-daemon picks it up on the next start.
+plugin stores the token cache as the secret `ms365/token-cache/<your-upn>`; a
+running daemon picks it up at once (the command tells it which secret changed).
+
+Token-cache files from before the secret store (`data/ms365/auth/<upn>.json`) are
+no longer read. Move one with `familiar secrets set ms365/token-cache/<upn> < data/ms365/auth/<upn>.json`
+(then delete the file), or log in again.
 
 Repeat the command to add additional accounts — every login lands in its own
 cache file and is polled separately.
@@ -212,6 +222,8 @@ ms365:
     recipientWhitelist: []   # used only when allowSend=true
     pollingInterval: 15      # minutes; default 15
     pollingBackoff: 1        # minutes; base for exponential backoff; default 1
+    reconcileInterval: 0     # minutes between inbox reconciliation scans; 0 = off (default)
+    reconcileLookbackHours: 24
 ```
 
 The `mailboxes:` whitelist applies across all logged-in accounts. Entries that
@@ -293,13 +305,15 @@ directly using the host-side token cache.
 | `mail.recipientWhitelist` *(core key)* | `[]`    | Allowed addresses or `@domain` anchors when `allowSend=true`.                      |
 | `ms365.mail.pollingInterval`          | 15       | Minutes between successful polls.                                                  |
 | `ms365.mail.pollingBackoff`           | 1        | Minutes; base of exponential backoff on poll errors. Cap = `pollingInterval × 4`.  |
+| `ms365.mail.reconcileInterval`        | 0 (off)  | Minutes between inbox reconciliation scans, see "Missed mails" below.             |
+| `ms365.mail.reconcileLookbackHours`   | 24       | How far back a reconciliation scan checks (by received time).                      |
 | `ms365.calendar.enabled`              | `true`   | Master switch for the calendar feature. `false` skips polling and does not register the ms365 calendar provider. |
 | `ms365.calendar.calendars`            | `[]`     | Calendar names to subscribe to. Empty = primary calendar only.                     |
 | `calendar.allowAttendees` *(core key)* | `false` | When `false`, attendees on `cal_create_event` are silently dropped.                |
 | `ms365.calendar.defaultReminderMinutesBeforeStart` | 15 | Default reminder window for events the agent creates.                            |
 | `ms365.calendar.pollingInterval`      | 15       | Minutes between incremental delta polls.                                           |
 | `ms365.calendar.pollingBackoff`       | 1        | Minutes; base of exponential backoff on poll errors.                               |
-| `ms365.calendar.refreshCron`          | `every sunday at 03:00` | Friendly-cron expression for the full re-walk that reconciles deletions. |
+| `ms365.calendar.refreshCron`          | `every day at 03:00` | Friendly-cron expression for the full re-walk that reconciles deletions and changes the delta stream missed. |
 | `ms365.calendar.lookbackDays`         | 365      | Delta window: how far back the poller surfaces events.                             |
 | `ms365.calendar.lookaheadDays`        | 730      | Delta window: how far ahead the poller surfaces events.                            |
 | `ms365.storage.enabled`               | `true`   | `false` = don't offer OneDrive / SharePoint to the core `storage_*` tools.         |

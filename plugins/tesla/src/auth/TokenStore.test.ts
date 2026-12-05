@@ -1,39 +1,54 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
-import { TokenStore } from "./TokenStore.js";
+import { describe, it } from "node:test";
+import { SecretNotFoundError, SecretValue, type SecretWriteOptions } from "@getfamiliar/shared";
+import { TESLA_AUTH_SECRET, type TokenSecrets, TokenStore } from "./TokenStore.js";
 
-let scratch: string;
+/** In-memory stand-in for `ctx.secrets`. */
+function fakeSecrets(): TokenSecrets & { readonly values: Map<string, string> } {
+    const values = new Map<string, string>();
+    return {
+        values,
+        list: async (prefix?: string) =>
+            [...values.keys()]
+                .filter((name) => name.startsWith(prefix ?? ""))
+                .map((name) => ({ name, approval: "never" as const })),
+        get: async (name: string) => {
+            const value = values.get(name);
+            if (value === undefined) {
+                throw new SecretNotFoundError(name);
+            }
+            return new SecretValue(value);
+        },
+        set: async (name: string, value: string, _opts?: SecretWriteOptions) => {
+            values.set(name, value);
+        },
+        delete: async (name: string) => {
+            values.delete(name);
+        },
+    };
+}
 
-beforeEach(() => {
-    scratch = mkdtempSync(path.join(tmpdir(), "familiar-tesla-tokens-"));
-});
+const TOKENS = { refreshToken: "r", accessToken: "a", expiresAt: 1, email: "driver@example.com" };
 
-afterEach(() => {
-    rmSync(scratch, { recursive: true, force: true });
-});
+describe("TokenStore", () => {
+    it("returns null when no login is stored", async () => {
+        assert.equal(await new TokenStore(fakeSecrets()).read(), null);
+    });
 
-describe("TokenStore.read", () => {
-    it("returns null when no token file exists", async () => {
-        const store = new TokenStore(path.join(scratch, "auth.json"));
+    it("round-trips tokens through the secret store and clears them", async () => {
+        const secrets = fakeSecrets();
+        const store = new TokenStore(secrets);
+        await store.write(TOKENS);
+        assert.ok(secrets.values.has(TESLA_AUTH_SECRET));
+        assert.deepEqual(await store.read(), TOKENS);
+        assert.equal(await store.clear(), true);
+        assert.equal(await store.clear(), false);
         assert.equal(await store.read(), null);
     });
 
-    it("names the chown fix when the token file is not readable", {
-        // root reads any file regardless of mode, so the EACCES can't be provoked.
-        skip: process.getuid?.() === 0,
-    }, async () => {
-        const file = path.join(scratch, "auth.json");
-        writeFileSync(file, "{}");
-        chmodSync(file, 0o000);
-        const store = new TokenStore(file);
-        await assert.rejects(store.read(), (err: Error) => {
-            assert.match(err.message, /not readable \(EACCES\)/);
-            assert.match(err.message, /sudo chown "\$\(id -u\):\$\(id -g\)"/);
-            assert.ok(err.message.includes(file));
-            return true;
-        });
+    it("treats a malformed value as not logged in", async () => {
+        const secrets = fakeSecrets();
+        secrets.values.set(TESLA_AUTH_SECRET, "{not json");
+        assert.equal(await new TokenStore(secrets).read(), null);
     });
 });

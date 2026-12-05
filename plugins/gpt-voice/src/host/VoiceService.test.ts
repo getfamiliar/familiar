@@ -14,6 +14,7 @@ import type {
     StepResultRow,
     WebSocketPeer,
 } from "@getfamiliar/shared";
+import { SecretNotFoundError, SecretValue } from "@getfamiliar/shared";
 import { MockLogger } from "@getfamiliar/shared/testing";
 import type { UpstreamConnector, UpstreamSocket } from "./live/LiveUpstream.js";
 import { CALL_CLOSE_CODES } from "./VoiceProtocol.js";
@@ -179,9 +180,6 @@ function fakeHost(): FakeHost {
     };
     const config = {
         getString: (key: string, fallback?: string | null) => {
-            if (key === "inference.apiKeys.openai") {
-                return fake.apiKey ?? fallback ?? null;
-            }
             if (key === "core.defaultChatChannel") {
                 return "telegram";
             }
@@ -204,6 +202,14 @@ function fakeHost(): FakeHost {
         },
         banners: { listActive: async () => fake.banners },
         config,
+        secrets: {
+            get: async (name: string) => {
+                if (name !== "inference/keys/openai" || fake.apiKey === null) {
+                    throw new SecretNotFoundError(name);
+                }
+                return new SecretValue(fake.apiKey);
+            },
+        },
         logger: new MockLogger(),
         assistantName: "Fam",
         timezone: "Europe/Berlin",
@@ -523,7 +529,7 @@ describe("VoiceService", () => {
         fake.apiKey = null;
         const service = new VoiceService({ host: fake.host, workspaceDir });
         await service.start();
-        assert.deepEqual(service.status(false), { hasOpenAiKey: false, isHttps: false });
+        assert.deepEqual(await service.status(false), { hasOpenAiKey: false, isHttps: false });
         const peer = new FakePeer();
         service.onBrowserSocket(peer, {
             principal: { login: "you@example.com", displayName: "You", via: "session" },
@@ -532,7 +538,7 @@ describe("VoiceService", () => {
         peer.clientSend({ type: "session.start", session: {} });
         await tick();
         assert.equal(peer.closedWith?.code, CALL_CLOSE_CODES.noApiKey);
-        assert.match(peer.closedWith?.reason ?? "", /inference\.apiKeys\.openai/);
+        assert.match(peer.closedWith?.reason ?? "", /inference\/keys\/openai/);
         assert.equal(service.activeCallCount, 0);
     });
 

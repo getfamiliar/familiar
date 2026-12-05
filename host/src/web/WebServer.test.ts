@@ -26,7 +26,15 @@ import { WebUiRegistry } from "./WebUiRegistry.js";
 
 /** Auth block every enabled test server gets unless a test overrides it. */
 const AUTH_YAML =
-    "  auth:\n    users: [me@example.com]\n    trustedProxies:\n      authelia:\n        userHeader: Remote-User\n        secret: config-secret-config-secret-config-secret\n";
+    "  auth:\n    users: [me@example.com]\n    trustedProxies:\n      authelia:\n        userHeader: Remote-User\n";
+
+/** Secret-store contents the test webservers read (trusted-proxy secrets). */
+const STORED_SECRETS = new Map([
+    ["webserver/trusted-proxies/authelia", "config-secret-config-secret-config-secret"],
+]);
+
+/** Fake secret reader backed by {@link STORED_SECRETS}. */
+const readSecret = async (name: string): Promise<string | undefined> => STORED_SECRETS.get(name);
 
 /** Secret of the plugin-registered proxy in {@link build}. */
 const PLUGIN_SECRET = "plugin-secret-plugin-secret-plugin-secret";
@@ -78,6 +86,7 @@ function build(webserverYaml: string): {
         sessions,
         webUis,
         webPlugins,
+        readSecret,
     });
     servers.push(server);
     return { server, configFile, sessions, proxies, webUis, webPlugins };
@@ -581,6 +590,7 @@ describe("WebServer", () => {
             sessions,
             webUis: new WebUiRegistry(),
             webPlugins: new WebPluginRegistry(),
+            readSecret,
         });
         servers.push(reloadable);
         await reloadable.start();

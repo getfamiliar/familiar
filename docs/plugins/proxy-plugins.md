@@ -68,13 +68,7 @@ Use `plugins/tailscale/src/TailscaleProxy.ts` as the template; most of it carrie
 
 ### 1. The secret
 
-Generate it once into the plugin's data directory and reuse it, so the registration (from `prepare`) and the proxy config (from `start`) always agree, also across restarts:
-
-```ts
-export function readOrCreateProxySecret(pluginDataDir: string): string
-```
-
-`<dataDir>/<plugin-id>/proxy-secret`, 32 random bytes as base64url, mode `0600`. Do not put it into `config.yml`: the user never needs to see or type it.
+Generate a fresh one in `prepare` (32 random bytes as base64url) and keep it in a module variable, so the registration (from `prepare`) and the proxy container (from `start`) use the same value; a plugin restart runs both again with a new one. Hand it to the proxy through the container's environment (`docker run -e NAME` with the value only in the docker CLI's environment, see `dockerExec`'s `env` option) and reference it from the proxy config (`{env.NAME}` in a Caddyfile), so it is neither on disk nor on a process list. Never put it into `config.yml` or the secret store: the user never needs to see or type it.
 
 ### 2. Register in `prepare`
 
@@ -116,7 +110,7 @@ The Caddyfile from `buildCaddyfile` is the reference config:
 :18080 {
 	bind 127.0.0.1
 	reverse_proxy host.docker.internal:8080 {
-		header_up x-familiar-proxy-secret "<secret>"
+		header_up x-familiar-proxy-secret "{env.FAMILIAR_PROXY_SECRET}"
 	}
 }
 ```
@@ -165,7 +159,7 @@ Then open the published URL from another device. The page shows `Signed in as â€
 
 ## Checklist
 
-- [ ] Secret generated once into `<dataDir>/<plugin-id>/proxy-secret` (0600), never in `config.yml`
+- [ ] Secret random per `prepare`, kept in RAM and passed to the proxy via its environment â€” never on disk or in `config.yml`
 - [ ] `ctx.web.registerTrustedProxy` called in `prepare`, with the product's user (and name) header, a `publicBaseUrl` getter and the right `hasBuiltInAuth`
 - [ ] Access product verified to strip client-sent identity headers
 - [ ] Header proxy pinned by digest, `--network container:<access-container>`, bound to `127.0.0.1`, no published ports

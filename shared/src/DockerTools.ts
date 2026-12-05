@@ -22,6 +22,11 @@ export const ISOLATED_NETWORK_NAME = "familiar-isolated";
 export interface DockerExecOptions {
     /** If true, non-zero exit codes resolve instead of throwing. */
     readonly allowFailure?: boolean;
+    /**
+     * Environment of the docker CLI (e.g. the values of `-e NAME` flags,
+     * which keeps secrets off the argv); the current environment when omitted.
+     */
+    readonly env?: NodeJS.ProcessEnv;
 }
 
 /** Output of {@link dockerCapture}. */
@@ -39,7 +44,10 @@ export function dockerExec(
     options: DockerExecOptions = {},
 ): Promise<void> {
     return new Promise((resolve, reject) => {
-        const proc = spawn("docker", [...args], { stdio: ["ignore", "ignore", "pipe"] });
+        const proc = spawn("docker", [...args], {
+            stdio: ["ignore", "ignore", "pipe"],
+            ...(options.env === undefined ? {} : { env: options.env }),
+        });
         let stderr = "";
         proc.stderr.on("data", (chunk: Buffer) => {
             stderr += chunk.toString();
@@ -193,10 +201,17 @@ export function stopContainer(name: string): Promise<void> {
  * number. A failure to launch docker itself (e.g. binary missing)
  * surfaces as a thrown {@link Error} the caller can format.
  *
+ * @param args Docker argv (without the leading `docker`).
+ * @param env Environment of the docker CLI (e.g. the values of `-e NAME`
+ *   flags); the current environment when omitted.
+ * @returns The child's exit status.
  * @throws If the docker binary couldn't be spawned at all.
  */
-export function dockerInteractive(args: readonly string[]): number {
-    const result = spawnSync("docker", [...args], { stdio: "inherit" });
+export function dockerInteractive(args: readonly string[], env?: NodeJS.ProcessEnv): number {
+    const result = spawnSync("docker", [...args], {
+        stdio: "inherit",
+        ...(env === undefined ? {} : { env }),
+    });
     if (result.error) {
         throw new Error(`failed to launch docker: ${result.error.message}`);
     }

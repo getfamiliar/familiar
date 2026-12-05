@@ -9,6 +9,7 @@ import { NpmFactory } from "./factories/NpmFactory.js";
 import { PypiFactory } from "./factories/PypiFactory.js";
 import type { McpEntry, McpSource } from "./McpEntry.js";
 import type { McpDiff, McpRegistry } from "./McpRegistry.js";
+import { resolveMcpSecrets } from "./McpSecrets.js";
 import type { McpServerFactory } from "./McpServerFactory.js";
 import { ensureRuntimeImage, inspectRuntimeImageId } from "./RuntimeImages.js";
 import type { McpTransport } from "./transports/McpTransport.js";
@@ -54,6 +55,12 @@ export interface McpGatewayConfig {
     readonly boot: Bootstrap;
     /** Logger used for load / dispatch / error lines. */
     readonly log: Logger;
+    /**
+     * Reads one secret (`mcp/<id>/<NAME>`) from the secret store;
+     * `undefined` when it doesn't exist. Called whenever a transport is
+     * built, so a changed secret applies on the next rebuild.
+     */
+    readonly readSecret: (name: string) => Promise<string | undefined>;
 }
 
 /**
@@ -153,7 +160,7 @@ export class McpGateway implements BastionModule {
         await this.ensureRuntimeImagesFor(entries);
 
         for (const entry of entries) {
-            this.installTransport(entry);
+            await this.installTransport(entry);
         }
         bastion.registerPrefix("/mcp/", (req, res, restPath) => {
             return this.dispatch(req, res, restPath);
@@ -202,7 +209,7 @@ export class McpGateway implements BastionModule {
         // be gone first. Requests in the gap get a 404 for the id.
         await this.stopTransports(retired);
         for (const entry of entries) {
-            this.installTransport(entry);
+            await this.installTransport(entry);
         }
         if (diff.added.length + diff.removed.length + diff.changed.length > 0) {
             this.config.log.info(
@@ -229,12 +236,19 @@ export class McpGateway implements BastionModule {
     }
 
     /**
-     * Build a transport for `entry`, store it and give it a fresh generation.
+     * Build a transport for `entry` (secret env values filled in from the
+     * secret store), store it and give it a fresh generation.
      *
      * @param entry The entry to serve.
      */
-    private installTransport(entry: McpEntry): void {
-        this.transports.set(entry.id, this.buildTransport(entry));
+    private async installTransport(entry: McpEntry): Promise<void> {
+        const resolved = await resolveMcpSecrets(entry, this.config.readSecret);
+        for (const name of resolved.missingSecrets) {
+            this.config.log.error(
+                `mcp "${entry.id}": secret env value missing — store it with "familiar secrets set ${name}"; the server starts with an empty value`,
+            );
+        }
+        this.transports.set(entry.id, this.buildTransport(resolved.entry));
         this.generations.set(entry.id, this.nextGeneration++);
     }
 

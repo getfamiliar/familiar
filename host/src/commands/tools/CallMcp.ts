@@ -14,7 +14,11 @@ import type {
 import { lintMcpConfigFile } from "../../mcp/McpConfigLoader.js";
 import type { McpEntry } from "../../mcp/McpEntry.js";
 import { buildMcpOneShotDockerArgs, loadMcpEntryFromFile } from "../../mcp/McpOneShot.js";
+import { isSecretMcpEnv, mcpDockerEnv, resolveMcpSecrets } from "../../mcp/McpSecrets.js";
 import { ensureRuntimeImage, mcpMountDirFor } from "../../mcp/RuntimeImages.js";
+import { readOptionalSecret } from "../../secrets/SecretStore.js";
+import { ensureCliUnlocked } from "../../secrets/SecretsCliSupport.js";
+import { withSecrets } from "../Secrets.js";
 
 /**
  * `familiar tools call-mcp <id> -- <args...>` — one-shot interactive
@@ -53,7 +57,7 @@ export const callMcpCommand = defineCommand({
             description: "MCP id from config/mcp.yml.",
         },
     },
-    run({ args, rawArgs }) {
+    async run({ args, rawArgs }) {
         const id = args.id;
         // citty puts every positional into `args._` (declared
         // ones included), so we can't use `_` to detect "extra
@@ -115,10 +119,13 @@ export const callMcpCommand = defineCommand({
         // Pre-create the per-id mount and ensure the runtime image
         // exists. The bastion does both at start; we replicate so
         // `tools call-mcp` works even when the daemon has never run.
+        // Secret env values come from the secret store; resolve them
+        // before handing the terminal to docker (spawnAndExit never returns).
+        const resolved = await resolveEntrySecrets(entry);
         if (entry.source === "npm" || entry.source === "pypi") {
             mkdirSync(mcpMountDirFor(boot.tmpDir, id), { recursive: true });
             void ensureRuntimeImage(entry.source, boot, log).then(
-                () => spawnAndExit(entry, runtimeConfig, extraArgs, id),
+                () => spawnAndExit(resolved, runtimeConfig, extraArgs, id),
                 (err: unknown) => {
                     const cause = err instanceof Error ? err.message : String(err);
                     process.stderr.write(`failed to build runtime image: ${cause}\n`);
@@ -130,7 +137,7 @@ export const callMcpCommand = defineCommand({
 
         // docker-mcp-registry: the image is pulled lazily by docker
         // on first use; nothing to do here.
-        spawnAndExit(entry, runtimeConfig, extraArgs, id);
+        spawnAndExit(resolved, runtimeConfig, extraArgs, id);
     },
 });
 
@@ -153,7 +160,12 @@ function spawnAndExit(
         appendArgs: extraArgs,
     };
     try {
-        process.exit(dockerInteractive(buildMcpOneShotDockerArgs(entry, runtimeConfig, options)));
+        process.exit(
+            dockerInteractive(
+                buildMcpOneShotDockerArgs(entry, runtimeConfig, options),
+                mcpDockerEnv(entry),
+            ),
+        );
     } catch (err) {
         const cause = err instanceof Error ? err.message : String(err);
         process.stderr.write(`${cause}\n`);
@@ -185,4 +197,29 @@ async function warnIfBastionAlive(id: string): Promise<void> {
     } catch {
         // ignore — docker probe failure isn't worth blocking the call
     }
+}
+
+/**
+ * Fill the entry's secret env values from the secret store (`mcp/<id>/<NAME>`).
+ * Entries without secret env vars don't touch the store. Missing secrets
+ * are reported and the call goes ahead with empty values.
+ *
+ * @param entry The entry from `mcp.yml`.
+ * @returns The entry with secret values filled in.
+ */
+async function resolveEntrySecrets(entry: McpEntry): Promise<McpEntry> {
+    if (!entry.env.some((variable) => isSecretMcpEnv(variable))) {
+        return entry;
+    }
+    const resolved = await withSecrets(async (context) => {
+        await ensureCliUnlocked(context.store);
+        const secrets = context.store.broker.forActor("cli", "any");
+        return resolveMcpSecrets(entry, (name) => readOptionalSecret(secrets, name));
+    });
+    for (const name of resolved.missingSecrets) {
+        process.stderr.write(
+            `warning: secret ${name} is not stored — run "familiar secrets set ${name}"\n`,
+        );
+    }
+    return resolved.entry;
 }

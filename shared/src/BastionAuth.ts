@@ -1,6 +1,6 @@
 /**
  * HTTP header carrying the shared secret every bastion caller must
- * present. The host daemon generates (or reads from `core.bastionToken`)
+ * present. The host daemon generates
  * the token at startup; the agent container receives it through its
  * passed config, host-side CLI commands read it from
  * `tmp/.bastion-token`. Requests without a matching header are answered

@@ -29,8 +29,6 @@ const CONFIG = `core:
 inference:
   defaultProvider: openai
   defaultModel: gpt-5
-  apiKeys:
-    openai: KEY
 mail:
   allowSend: false # keep this comment
 `;
@@ -79,12 +77,10 @@ describe("config tools", () => {
         const result = (await call("config_get", {})) as {
             value: {
                 core: Record<string, unknown>;
-                inference: { apiKeys: Record<string, unknown> };
             };
             pendingReload: string[];
         };
         assert.equal(result.value.core.postgresPassword, MASKED_SECRET_VALUE);
-        assert.equal(result.value.inference.apiKeys.openai, MASKED_SECRET_VALUE);
         assert.deepEqual(result.pendingReload, ["mail.allowSend"]);
     });
 
@@ -92,10 +88,10 @@ describe("config tools", () => {
         await call("config_set", { key: "mail.allowSend", value: true });
         assert.match(readFileSync(configFile, "utf-8"), /allowSend: true # keep this comment/);
         await assert.rejects(
-            call("config_set", { key: "telegram.botToken", value: "x" }),
+            call("config_set", { key: "core.postgresPassword", value: "x" }),
             /secret/,
         );
-        assert.doesNotMatch(readFileSync(configFile, "utf-8"), /botToken/);
+        assert.match(readFileSync(configFile, "utf-8"), /postgresPassword: pw/);
     });
 
     it("config_set rolls back a write that breaks the lint", async () => {
@@ -117,7 +113,7 @@ describe("config tools", () => {
         const result = (await call("mcp_add", { id: "github", entry })) as {
             secretsToEnter: string[];
         };
-        assert.deepEqual(result.secretsToEnter, ["GITHUB_TOKEN"]);
+        assert.deepEqual(result.secretsToEnter, ["mcp/github/GITHUB_TOKEN"]);
         assert.match(readFileSync(mcpConfigFile, "utf-8"), /github:/);
 
         await assert.rejects(
@@ -133,12 +129,12 @@ describe("config tools", () => {
     it("mcp_set_env sets plain vars and refuses secrets; mcp_list masks", async () => {
         writeFileSync(
             mcpConfigFile,
-            "fetch:\n  title: F\n  description: f\n  source: external\n  url: http://x\n  env:\n    - name: API_KEY\n      value: real\n",
+            'fetch:\n  title: F\n  description: f\n  source: external\n  url: http://x\n  env:\n    - name: API_KEY\n      value: ""\n',
         );
         await call("mcp_set_env", { id: "fetch", name: "REGION", value: "eu" });
         await assert.rejects(
             call("mcp_set_env", { id: "fetch", name: "API_KEY", value: "x" }),
-            /secret/,
+            /familiar secrets set mcp\/fetch\/API_KEY/,
         );
         const listed = (await call("mcp_list", {})) as {
             servers: { id: string; status: string; env: { name: string; value: unknown }[] }[];
@@ -146,7 +142,7 @@ describe("config tools", () => {
         const fetch = listed.servers.find((s) => s.id === "fetch");
         assert.equal(fetch?.status, "pending-add");
         assert.deepEqual(fetch?.env, [
-            { name: "API_KEY", value: MASKED_SECRET_VALUE },
+            { name: "API_KEY", value: null },
             { name: "REGION", value: "eu" },
         ]);
         await call("mcp_remove", { id: "fetch" });

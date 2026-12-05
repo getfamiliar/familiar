@@ -28,13 +28,14 @@ import { Ms365StorageProvider } from "./storage/Ms365StorageProvider.js";
  *
  * The plugin runs on operational defaults — no `ms365:` block in
  * `config.yml` is required. Real enablement is gated on at least one
- * login being cached in `data/ms365/auth/`; run `familiar ms365 login`
- * to add one.
+ * login being stored in the secret store (`ms365/token-cache/<upn>`);
+ * run `familiar ms365 login` to add one.
  */
 export default definePlugin({
     id: "ms365",
     workspaceTemplate: path.join(import.meta.dirname, "..", "workspace-template"),
     host: {
+        secrets: ["ms365/*"],
         prepare: (ctx) => {
             if (ctx.config.getBool("ms365.storage.enabled", true) !== false) {
                 ctx.storage.registerProvider(new Ms365StorageProvider(() => makeLoginStore(ctx)));

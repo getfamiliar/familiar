@@ -1,8 +1,7 @@
-import path from "node:path";
 import type { HostContext } from "@getfamiliar/shared";
 import { type CommandDef, defineCommand } from "citty";
 import { GraphAuth } from "./auth/GraphAuth.js";
-import { loginDirectory } from "./auth/LoginStore.js";
+import { MemoryTokenCacheStorage } from "./auth/TokenCacheStorage.js";
 import {
     makeLoginStore,
     readMs365AuthConfig,
@@ -260,8 +259,10 @@ function loginCommand(
                 process.stdout.write("No existing logins. Starting device-code flow…\n\n");
             }
 
-            const tmpCachePath = path.join(loginDirectory(ctx.dataDir), `.new-${Date.now()}.json`);
-            const auth = new GraphAuth(tmpCachePath, registration);
+            // The account's UPN — and so its secret name — is only known
+            // after the flow; collect the token cache in RAM until then.
+            const pending = new MemoryTokenCacheStorage();
+            const auth = new GraphAuth(pending, registration);
             const summary = await auth.loginByDeviceCode((message) => {
                 process.stdout.write(`${message}\n`);
             });
@@ -270,16 +271,14 @@ function loginCommand(
                 process.stdout.write(`  (${summary.displayName})\n`);
             }
 
-            // The cache plugin wrote to the temp path; rename to the
-            // canonical UPN-stem path. msal-node's cache contents are
-            // independent of filename, so a rename keeps the same
-            // login addressable by UPN.
-            const { rename } = await import("node:fs/promises");
-            const finalPath = path.join(loginDirectory(ctx.dataDir), `${summary.upn}.json`);
-            await rename(tmpCachePath, finalPath);
-            const finalAuth = new GraphAuth(finalPath, registration);
+            const serialized = await pending.read();
+            if (serialized === undefined) {
+                throw new Error("the device-code flow finished without a token cache");
+            }
+            const finalAuth = store.authFor(summary.upn);
+            await finalAuth.tokenCache.write(serialized);
             store.add(summary.upn, finalAuth);
-            process.stdout.write(`  Token cache: ${finalPath}\n`);
+            process.stdout.write(`  Token cache: ${finalAuth.tokenCache.description}\n`);
         },
     });
 }
@@ -321,10 +320,10 @@ function logoutCommand(
                     process.exitCode = 1;
                     return;
                 }
-                const cachePath = auth.cacheFile;
+                const cacheLocation = auth.tokenCache.description;
                 await store.remove(requestedUpn);
                 process.stdout.write(`✓ Logged out ${requestedUpn.toLowerCase()}\n`);
-                process.stdout.write(`  Removed: ${cachePath}\n`);
+                process.stdout.write(`  Removed: ${cacheLocation}\n`);
                 return;
             }
 

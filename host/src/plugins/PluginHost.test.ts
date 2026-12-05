@@ -231,7 +231,7 @@ describe("PluginHost.listEmittedEvents", () => {
     });
 });
 
-describe("PluginHost.reloadPluginsForConfigChange", () => {
+describe("PluginHost.reloadPluginsForChanges", () => {
     it("restarts only plugins whose own group or declared foreign key changed", async () => {
         const events: string[] = [];
         const plugin = (id: string, extra: Record<string, unknown> = {}) =>
@@ -258,7 +258,7 @@ describe("PluginHost.reloadPluginsForConfigChange", () => {
         await host.startDaemons();
         events.length = 0;
 
-        const report = await host.reloadPluginsForConfigChange([
+        const report = await host.reloadPluginsForChanges([
             "telegram.botToken",
             "inference.apiKeys.openai",
             "mail.allowSend",
@@ -305,7 +305,7 @@ describe("PluginHost.reloadPluginsForConfigChange", () => {
         );
 
         isConfigured = true;
-        const report = await host.reloadPluginsForConfigChange(["telegram.botToken"]);
+        const report = await host.reloadPluginsForChanges(["telegram.botToken"]);
         assert.deepEqual(report.restarted, ["telegram"]);
         assert.equal(
             await registry.get("telegram_send")?.execute({}, {} as PluginToolCallContext),
@@ -327,7 +327,7 @@ describe("PluginHost.reloadPluginsForConfigChange", () => {
         ]);
         host.prepareAll();
         await host.startDaemons();
-        const report = await host.reloadPluginsForConfigChange(["legacy.x"]);
+        const report = await host.reloadPluginsForChanges(["legacy.x"]);
         assert.deepEqual(report.needsDaemonRestart, ["legacy"]);
         assert.equal(starts, 1);
     });
@@ -350,7 +350,7 @@ describe("PluginHost.reloadPluginsForConfigChange", () => {
         host.prepareAll();
         await host.startDaemons();
         shouldFail = true;
-        const report = await host.reloadPluginsForConfigChange(["flaky"]);
+        const report = await host.reloadPluginsForChanges(["flaky"]);
         assert.deepEqual(report.failed, [{ pluginId: "flaky", message: "start: boom" }]);
     });
 });

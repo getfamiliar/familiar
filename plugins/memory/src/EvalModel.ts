@@ -52,7 +52,7 @@ export async function buildEvalModel(ctx: HostContext, modelRef: string): Promis
     const resolved = await ctx.inference.resolveProvider(provider);
     if (!resolved) {
         throw new Error(
-            `memory eval: provider "${provider}" (model ref "${modelRef}") has no API key under inference.apiKeys or is unknown`,
+            `memory eval: provider "${provider}" (model ref "${modelRef}") has no API key (secret inference/keys/<provider>) or is unknown`,
         );
     }
     const label = `${provider}/${modelId}${alias ? ` (alias ${alias})` : ""}`;

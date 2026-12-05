@@ -10,8 +10,8 @@ import {
     type CallTransport,
     LiveCall,
     type LiveModelFactory,
-    OPENAI_API_KEY_CONFIG,
     openAiLiveModelFactory,
+    readOpenAiKey,
     type VoiceHost,
 } from "./live/LiveCall.js";
 import { type UpstreamConnector, wsConnector } from "./live/LiveUpstream.js";
@@ -89,9 +89,9 @@ export class VoiceService {
      * @param isHttps Whether the request came over HTTPS.
      * @returns Key and HTTPS state.
      */
-    status(isHttps: boolean): VoiceStatus {
-        const apiKey = this.deps.host.config.getString(OPENAI_API_KEY_CONFIG, null);
-        return { hasOpenAiKey: apiKey !== null && apiKey.trim() !== "", isHttps };
+    async status(isHttps: boolean): Promise<VoiceStatus> {
+        const apiKey = await readOpenAiKey(this.deps.host);
+        return { hasOpenAiKey: apiKey !== undefined && apiKey.trim() !== "", isHttps };
     }
 
     /**

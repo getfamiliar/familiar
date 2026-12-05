@@ -16,9 +16,11 @@ import type { TrustedProxyRegistry } from "./auth/TrustedProxyRegistry.js";
 import {
     authenticateUpgrade,
     createAuthMiddleware,
+    listConfigProxyNames,
     mountLoginRoutes,
     page,
     readWebAuthSettings,
+    trustedProxySecretName,
     type WebAuthDeps,
     type WebEnv,
 } from "./auth/WebAuth.js";
@@ -44,6 +46,11 @@ export interface WebServerDeps {
     readonly webUis: WebUiRegistry;
     /** Plugin controllers mounted at `/plugins/<plugin-id>`; a change rebuilds the app. */
     readonly webPlugins: WebPluginRegistry;
+    /**
+     * Reads one secret (`webserver/trusted-proxies/<name>`) from the secret
+     * store; `undefined` when it doesn't exist. Called on every start.
+     */
+    readonly readSecret: (name: string) => Promise<string | undefined>;
 }
 
 /** Effective `webserver.*` settings for one start. */
@@ -140,8 +147,22 @@ export class WebServer {
             this.deps.log.info("webserver disabled (webserver.enabled is not true)");
             return;
         }
-        const auth = readWebAuthSettings(this.deps.config);
-        this.deps.trustedProxies.setConfigProxies(auth.configProxies);
+        const proxySecrets = new Map<string, string>();
+        for (const name of listConfigProxyNames(this.deps.config)) {
+            const secret = await this.deps.readSecret(trustedProxySecretName(name));
+            if (secret !== undefined) {
+                proxySecrets.set(name, secret);
+            }
+        }
+        const auth = readWebAuthSettings(this.deps.config, proxySecrets);
+        for (const name of auth.proxiesWithoutSecret) {
+            this.deps.log.error(
+                `webserver: trusted proxy "${name}" ignored — its secret is missing; set it with "familiar secrets set ${trustedProxySecretName(name)}"`,
+            );
+        }
+        this.deps.trustedProxies.setConfigProxies(
+            auth.configProxies.filter((proxy) => proxy.secret !== ""),
+        );
         const authDeps: WebAuthDeps = {
             settings: auth,
             proxies: this.deps.trustedProxies,

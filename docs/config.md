@@ -8,13 +8,14 @@ The file is a YAML mapping of top-level groups:
 
 | Group | Owner | Content |
 | --- | --- | --- |
-| `core` | platform | Postgres password, default chat channel, assistant name, `autoUpdate`, bastion token, log retention, timezone, agent step timeout, tool knobs, `writablePaths`. |
-| `inference` | platform | `defaultProvider`, `defaultModel`, `aliases`, `apiKeys.<provider>`, retries, context management, debug captures. |
+| `core` | platform | Postgres password, default chat channel, assistant name, `autoUpdate`, log retention, timezone, agent step timeout, tool knobs, `writablePaths`. |
+| `inference` | platform | `defaultProvider`, `defaultModel`, `aliases`, retries, context management, debug captures. The API keys live in the secret store (`inference/keys/<provider>`, see [`docs/secrets.md`](secrets.md)). |
 | `mail` / `calendar` | platform | Cross-provider safety knobs (`allowSend`, `recipientWhitelist`, `allowAttendees`, `emitEventsInDev`). |
 | `chat` | platform | `chat.compaction.thresholdBytes` / `keepUncompactedBytes`. |
 | `storage` | platform | Cloud-storage mounts and policy (managed with `familiar storage …`). |
 | `python` | platform | `python.packages` baked into the agent image. |
 | `webserver` | platform | The user-facing web UI: `enabled`, `port`, `host`, `auth` (see [Webserver](#webserver)). |
+| `secrets` | platform | The encrypted secret store: `unlock` (`auto` \| `reboot` \| `none`, default `auto`), `provider` (default `builtin`), `accessLogRetentionDays` (default 90). See [`docs/secrets.md`](secrets.md). |
 | `<plugin-id>` | plugin | One group per plugin, named exactly like the plugin id (`telegram`, `ms365`, `memory`, `tesla`, …). |
 
 `core.assistantName` names your assistant (default `Familiar`). The web UI shows it in the sidebar, the breadcrumb, the page title and on the login pages; the running version stays visible as "Familiar v…" in the user menu. Workspace markdown gets it as `{ASSISTANT_NAME}` (see [prompting](prompting.md)), so `SOUL.md` can say "You are {ASSISTANT_NAME} …". It applies on `familiar config reload`: the web UI on the next page load, agentruns and voice calls from the next one on.
@@ -23,39 +24,41 @@ The file is a YAML mapping of top-level groups:
 
 `core.autoUpdate` (default `true`) runs the workspace updater on every daemon start: new template files are seeded, files you never edited are updated, customized ones are merged by the assistant ([workspace-updates.md](workspace-updates.md)). Set it to `false` on a machine whose workspace is maintained by another familiar and synced in (e.g. via Syncthing): that machine then neither seeds, updates nor commits, and `workspace_update_resolve` / `workspace_update_note_done` refuse with an error naming the switch. It is read at daemon start (the tools read it per call), so a change to the start-time behavior takes effect on the next start.
 
-The platform minimum (`core.postgresPassword`, `core.defaultChatChannel`, `inference.defaultProvider`, `inference.defaultModel`, `inference.apiKeys`) is checked by the linter; plugin groups are validated by their plugins. Unknown top-level groups are ignored.
+The platform minimum (`core.postgresPassword`, `core.defaultChatChannel`, `inference.defaultProvider`, `inference.defaultModel`) is checked by the linter; credentials that moved to the secret store (`inference.apiKeys`, `core.bastionToken`, `webserver.auth.trustedProxies.<name>.secret`) are reported as errors naming the `familiar secrets set` command; plugin groups are validated by their plugins. Unknown top-level groups are ignored.
 
 ## Key conventions
 
-- **camelCase leaf keys**, dotted paths when referenced (`mail.allowSend`, `inference.apiKeys.openai`).
+- **camelCase leaf keys**, dotted paths when referenced (`mail.allowSend`, `inference.defaultModel`).
 - **A plugin's own keys live under `<plugin-id>.*` only.** A config reload decides from this which plugins to restart: a change anywhere below `telegram` restarts the telegram plugin.
-- **Foreign keys are read per use.** A plugin that needs a key outside its group (e.g. `inference.apiKeys.openai`) reads it through `ctx.config` when it needs it. If it has to capture the value in `prepare` / `start`, it lists the key in its manifest's `restartOnConfigChange`, so a reload restarts it when that key changes.
-- **Secrets are recognized by name.** A path is secret when any of its segments contains `key`, `token`, `password` or `secret` (case-insensitive) — `inference.apiKeys.*`, `telegram.botToken`, `core.postgresPassword`, `core.bastionToken`. Secret values are masked whenever the agent reads the config (`"***set***"` when set, `null` when empty), and the agent cannot write them. Name new secret keys accordingly, and avoid these words in keys that are not secrets — a false positive only masks the value, a false negative would leak a credential into the model context.
+- **Foreign keys are read per use.** A plugin that needs a key outside its group (e.g. `core.timezone`) reads it through `ctx.config` when it needs it. If it has to capture the value in `prepare` / `start`, it lists the key in its manifest's `restartOnConfigChange`, so a reload restarts it when that key changes.
+- **No credentials in this file.** API keys, tokens and logins live in the encrypted secret store (`familiar secrets set …`, see [`docs/secrets.md`](secrets.md)); the Postgres password is the only secret that stays, and the agent's config tools mask it. The linter reports moved core credentials (`inference.apiKeys`, `core.bastionToken`, proxy secrets); plugins warn at start when their old key (`telegram.botToken`, `tailscale.authKey`) is still here.
 - **No silent defaults in the file.** Leave a key out to get its default; defaults live in code at the read site.
 
 ## Editing
 
 - **By hand.** Edit the file, then `familiar config lint` and `familiar config reload`.
-- **`familiar config set <key> [value]`** writes one value, keeping comments. The value is parsed as YAML (`true`, `42`, `[a, b]`); omit it to be prompted. Secret keys are always prompted with hidden input (a value on the command line is refused, so it never lands in the shell history). The file is linted after the write and restored when invalid. Afterwards the command offers to reload the running daemon.
+- **`familiar config set <key> [value]`** writes one value, keeping comments. The value is parsed as YAML (`true`, `42`, `[a, b]`); omit it to be prompted. `core.postgresPassword` is always prompted with hidden input (a value on the command line is refused, so it never lands in the shell history). Credentials go into the secret store instead: `familiar secrets set <name>`. The file is linted after the write and restored when invalid. Afterwards the command offers to reload the running daemon.
 - **Through the agent** (privileged runs, tool group `config`):
-  - `config_get({key?})` — the file as on disk (or one subtree), secrets masked; `pendingReload` lists keys that differ from what the daemon currently uses, `restartOnly` the keys that need a daemon restart.
-  - `config_set({key, value})` — one non-secret value; refused for secret keys.
+  - `config_get({key?})` — the file as on disk (or one subtree), the Postgres password masked; `pendingReload` lists keys that differ from what the daemon currently uses, `restartOnly` the keys that need a daemon restart.
+  - `config_set({key, value})` — one value; refused for `core.postgresPassword`.
   - `config_unset({key})` — removes a key (and its subtree), so the default applies.
   - `config_reload()` — applies `config.yml` and `mcp.yml` (see below) and returns a report.
   - The `mcp_*` tools edit `mcp.yml` — see [`docs/mcp.md`](mcp.md#agent-tools).
 
-  The edit tools only change the file; nothing takes effect before `config_reload`. Secrets have to be entered by the user (`familiar config set` or the editor) — the agent never sees or sets them.
+  The edit tools only change the file; nothing takes effect before `config_reload`. Credentials are stored by the user with `familiar secrets set` — the agent never sees or sets them.
 
 ## Reloading
 
 `familiar config reload` (or the agent tool `config_reload`) applies both config files to the running daemon. There is no file watcher — a half-edited file is never picked up. A reload:
 
-1. **Validates everything first**: the `config.yml` lint, provider resolution for every `inference.apiKeys` entry, the `mcp.yml` lint, and MCP-id clashes with plugin tool groups. On any error nothing is applied; the daemon keeps running on the previous configuration and the report lists the errors.
+1. **Validates everything first**: the `config.yml` lint, provider resolution for every provider with a key in the secret store (and a key for `inference.defaultProvider`), the `mcp.yml` lint, and MCP-id clashes with plugin tool groups. On any error nothing is applied; the daemon keeps running on the previous configuration and the report lists the errors.
 2. **Swaps the configuration.** Every host component that reads its value per use sees the new value immediately: mail / calendar safety, storage mounts and policy, `core.defaultChatChannel`, `core.assistantName`, `core.timezone` (host side), chat compaction limits, the `llm-debug` retention, dev event gating.
-3. **Rebuilds the inference provider table** of the LLM reverse proxy (`inference.apiKeys`, `inference.captureModelHttpRequestBodies`).
+3. **Rebuilds the inference provider table** of the LLM reverse proxy (keys from the secret store, `inference.captureModelHttpRequestBodies`).
 4. **Restarts affected plugins**: every plugin whose own group changed (or one of its declared `restartOnConfigChange` keys) is stopped, its tools / providers / prompt contributions are unregistered, and it runs `prepare` → `start` → `tools` again. A plugin that was disabled at boot (e.g. missing token) starts this way once its config is fixed. A plugin that has background work but no `stop` hook cannot be restarted in place and is reported as "daemon restart required".
 5. **Applies the `mcp.yml` diff** — see [`docs/mcp.md`](mcp.md#reloading-mcpyml).
 6. **Restarts the webserver** when a `webserver.*` key changed (stop, then start with the new settings — or stay stopped when `enabled` is now off).
+
+`familiar secrets set|delete` triggers the same reload with the changed secret names: the provider table is rebuilt, a changed `webserver/trusted-proxies/*` restarts the webserver, a changed `mcp/<id>/*` rebuilds that MCP server, and plugins whose manifest declares the name restart.
 7. **Publishes the agent settings.** The container fetches its passed config from the bastion at the start of every agentrun, so `inference.defaultModel`, `inference.aliases`, `inference.maxRetries`, `inference.concurrency`, `core.maxConcurrentAgentruns`, `core.agentStepTimeout`, `core.timezone`, the tool knobs and the debug captures apply from the next run on. Runs in progress keep their snapshot.
 
 ### Restart-only keys
@@ -65,10 +68,10 @@ These keys are baked in at daemon start. A reload reports a change to them as "d
 | Key | Why |
 | --- | --- |
 | `core.postgresPassword` | Bound into the running postgres container and connections. |
-| `core.bastionToken` | Shared by the running bastion, the agent container and the CLI token file. |
 | `core.writablePaths` | Applied by the agent container's root entrypoint (file permissions). |
 | `core.logRetentionDays` | Bound into the open log streams. |
 | `python.packages` | Baked into the agent image. |
+| `secrets.unlock`, `secrets.provider` | Decide how the daemon obtains the data key at start. Changing the mode also needs `familiar secrets rewrap` (see [`docs/secrets.md`](secrets.md)). |
 
 ## Webserver
 
@@ -87,7 +90,7 @@ The daemon can serve a user-facing web UI. The core webserver handles authentica
 | `webserver.auth.trustedProxies.<name>.nameHeader` | – | Optional header with a display name. |
 | `webserver.auth.trustedProxies.<name>.publicUrl` | – | Optional URL under which browsers reach the web UI through this proxy (e.g. `https://familiar.example.com`). |
 | `webserver.auth.trustedProxies.<name>.hasBuiltInAuth` | `false` | `true` when the proxy signs users in by itself (e.g. Authelia's login page): its `publicUrl` is then offered as "signed in automatically", without a login link. With `false`, login links are built for it. |
-| `webserver.auth.trustedProxies.<name>.secret` | – | Shared secret (at least 32 characters) the proxy sends as `X-Familiar-Proxy-Secret`. Set it with `familiar config set webserver.auth.trustedProxies.<name>.secret` (hidden prompt). |
+| secret `webserver/trusted-proxies/<name>` | – | Shared secret (at least 32 characters) the proxy sends as `X-Familiar-Proxy-Secret`. It lives in the secret store, not in `config.yml`: `familiar secrets set webserver/trusted-proxies/<name>` (applies to the running daemon at once). A proxy without it is ignored and logged. |
 
 A bind failure (port in use, privileged port) is logged and the daemon keeps running; fix the key and run `familiar config reload`.
 

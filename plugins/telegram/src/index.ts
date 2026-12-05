@@ -17,14 +17,13 @@ import { startTelegramDaemon, stopTelegramDaemon, TELEGRAM_TOPIC } from "./Teleg
  *   `{channelId: "telegram", role: "assistant"}` posts the agent's
  *   replies back to the authorized user via `bot.api.sendMessage`.
  *
- * Authorization is strict-env: `TELEGRAM_BOT_TOKEN` is required;
- * `TELEGRAM_AUTHORIZED_USER_ID` is optional. With token only, the
- * bot runs in "discovery mode" and replies to any sender with their
- * own numeric id, so the operator can paste it into `.env` without
- * needing an out-of-band lookup.
+ * The bot token is the secret `telegram/bot-token` (required);
+ * `telegram.authorizedUserId` in `config.yml` is optional. With the
+ * token only, the bot runs in "discovery mode" and replies to any sender
+ * with their own numeric id, so the operator can put it into the config
+ * without an out-of-band lookup.
  *
- * The plugin self-disables (no host impact) when `TELEGRAM_BOT_TOKEN`
- * is unset.
+ * The plugin self-disables (no host impact) when no token is stored.
  */
 export default definePlugin({
     id: "telegram",
@@ -32,10 +31,13 @@ export default definePlugin({
     host: {
         start: (ctx) => startTelegramDaemon(ctx),
         stop: () => stopTelegramDaemon(),
-        getEmittedEvents: (ctx) =>
-            ctx.config.getString("telegram.botToken", null) === null
-                ? []
-                : [{ topic: TELEGRAM_TOPIC, description: "The user sent a message to the bot." }],
+        secrets: ["telegram/*"],
+        // The token lives in the secret store, which this synchronous hook
+        // can't read; the topic is listed always (the bot only emits it
+        // once a token is stored).
+        getEmittedEvents: () => [
+            { topic: TELEGRAM_TOPIC, description: "The user sent a message to the bot." },
+        ],
         commands: (ctx) => buildCommands(ctx),
     },
 });

@@ -41,6 +41,12 @@ export interface StdioMcpTransportConfig {
      */
     readonly dockerArgs: readonly string[];
     /**
+     * Environment of the docker CLI process: the values of the `-e NAME`
+     * flags in {@link dockerArgs} (secrets included, so they stay off the
+     * argv). Defaults to the host's environment.
+     */
+    readonly dockerEnv?: NodeJS.ProcessEnv;
+    /**
      * Optional pre-spawn install argv. Run once per mount-dir
      * lifetime: the factory only sets this when the bind-mount dir is
      * empty — fresh, or just wiped because its prep stamp no longer
@@ -107,6 +113,7 @@ export class StdioMcpTransport implements McpTransport {
     readonly title: string;
     readonly description: string;
     private readonly dockerArgs: readonly string[];
+    private readonly dockerEnv: NodeJS.ProcessEnv | undefined;
     private readonly prepDockerArgs: readonly string[] | null;
     private readonly onPrepSuccess: (() => void) | null;
     private readonly mountDir: string | null;
@@ -160,6 +167,7 @@ export class StdioMcpTransport implements McpTransport {
         this.title = config.title;
         this.description = config.description;
         this.dockerArgs = config.dockerArgs;
+        this.dockerEnv = config.dockerEnv;
         this.prepDockerArgs = config.prepDockerArgs ?? null;
         this.onPrepSuccess = config.onPrepSuccess ?? null;
         this.mountDir = config.mountDir ?? null;
@@ -324,6 +332,7 @@ export class StdioMcpTransport implements McpTransport {
         await this.ensureFileSink();
         const child = spawn("docker", [...this.dockerArgs], {
             stdio: ["pipe", "pipe", "pipe"],
+            ...(this.dockerEnv === undefined ? {} : { env: this.dockerEnv }),
         });
         this.child = child;
 

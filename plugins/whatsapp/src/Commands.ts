@@ -65,11 +65,11 @@ function statusCommand(ctx: HostContext) {
                 const me = auth.state.creds.me?.id;
                 rows.push(
                     auth.hasExistingCreds && me
-                        ? [account, `linked as ${me}`, auth.authDir]
+                        ? [account, `linked as ${me}`, auth.location]
                         : [
                               account,
                               `not linked — run \`familiar whatsapp ${linkSubcommandFor(account)}\``,
-                              auth.authDir,
+                              auth.location,
                           ],
                 );
             }
@@ -99,7 +99,7 @@ function statusCommand(ctx: HostContext) {
  * Run this once per account. The user opens WhatsApp on the phone that
  * holds the number (for `link-agent`: the agent's number), goes to
  * *Settings → Linked devices → Link a device*, scans the QR. Baileys
- * persists creds to the account's auth dir via `creds.update`, so the
+ * persists creds to the account's secrets via `creds.update`, so the
  * next `familiar start` reuses them silently.
  *
  * Multiple QR codes may appear because baileys rotates them every ~20

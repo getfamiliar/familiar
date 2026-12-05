@@ -66,6 +66,18 @@ export interface Bootstrap {
      */
     readonly bastionTokenFile: string;
     /**
+     * File holding the per-start admin token of the secret store's
+     * bastion endpoints (`/secrets/`). Mode `0600`, never passed to the
+     * agent container, removed on shutdown. Only host-side CLI commands
+     * read it.
+     */
+    readonly secretsAdminTokenFile: string;
+    /**
+     * Key file of the secret store (`config/secrets.key`, mode `0600`):
+     * the unwrapped data key in modes `none` and `auto` (fallback).
+     */
+    readonly secretsKeyFile: string;
+    /**
      * LLM debug-capture directory written by `ReverseProxy` when
      * `inference.captureModelHttpRequestBodies` is on. Ephemeral,
      * gitignored, safe to wipe.
@@ -264,6 +276,8 @@ export function bootstrap(): Bootstrap {
         pidFile: `${tmpDir}/.daemon.pid`,
         postgresPortFile: `${tmpDir}/.postgres-port`,
         bastionTokenFile: `${tmpDir}/.bastion-token`,
+        secretsAdminTokenFile: `${tmpDir}/.secrets-admin-token`,
+        secretsKeyFile: `${homeDir}/config/secrets.key`,
         llmDebugDir: `${tmpDir}/llm-debug`,
         workspaceDir: `${homeDir}/workspace`,
         workspaceTemplateDir: `${assetRoot}/workspace-template`,

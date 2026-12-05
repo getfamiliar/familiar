@@ -11,18 +11,36 @@ import { dirname } from "node:path";
  * walk from the configured window.
  *
  * Version history:
- *   1  — initial release.
+ *   1  — initial release (`upn → calendarId → deltaLink`).
+ *   2  — entries carry their link kind, so a walk interrupted by the
+ *        page cap resumes from its `nextLink` instead of starting over.
  */
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
+
+/**
+ * One persisted position in a calendar's `calendarView/delta` stream.
+ *
+ * - `kind: "delta"` — an `@odata.deltaLink`: the walk is complete, the
+ *   next poll asks for changes since then.
+ * - `kind: "next"` — an `@odata.nextLink` saved because a walk hit the
+ *   per-poll page cap; the next poll continues the same walk.
+ *   `isSeedWalk` says whether that walk is the initial (non-emitting)
+ *   seed, so the continuation keeps the seed semantics.
+ */
+export interface CalendarCursor {
+    readonly link: string;
+    readonly kind: "delta" | "next";
+    readonly isSeedWalk: boolean;
+}
 
 interface CursorFileShape {
     readonly version: number;
-    /** `upn → calendarId → deltaLink` */
-    readonly cursors: Record<string, Record<string, string>>;
+    /** `upn → calendarId → cursor` */
+    readonly cursors: Record<string, Record<string, CalendarCursor>>;
 }
 
 /**
- * On-disk store of the latest `@odata.deltaLink` per `(upn, calendarId)`.
+ * On-disk store of the latest {@link CalendarCursor} per `(upn, calendarId)`.
  * Mirrors the mail-side {@link import("../mail/DeltaCursorStore.js").DeltaCursorStore}
  * structurally: JSON file with atomic tmp+rename writes; schema
  * version guard drops the file on mismatch.
@@ -32,11 +50,17 @@ interface CursorFileShape {
  */
 export class CalendarCursorStore {
     private readonly filePath: string;
-    private state: Record<string, Record<string, string>> = {};
+    private readonly log: (msg: string) => void;
+    private state: Record<string, Record<string, CalendarCursor>> = {};
     private loaded = false;
 
-    constructor(filePath: string) {
+    /**
+     * @param filePath - Location of the JSON file.
+     * @param log - Sink for load problems (unreadable file, schema change).
+     */
+    constructor(filePath: string, log: (msg: string) => void) {
         this.filePath = filePath;
+        this.log = log;
     }
 
     async load(): Promise<void> {
@@ -54,25 +78,40 @@ export class CalendarCursorStore {
                 return;
             }
             if (parsed.version !== SCHEMA_VERSION) {
+                this.log(
+                    `calendar: cursor file ${this.filePath} has schema v${parsed.version} ` +
+                        `(expected v${SCHEMA_VERSION}); starting fresh delta walks`,
+                );
                 return;
             }
             this.state = { ...parsed.cursors };
-        } catch {
+        } catch (err) {
+            // A corrupt file only costs a fresh walk; never block the boot.
+            const reason = err instanceof Error ? err.message : String(err);
+            this.log(
+                `calendar: cursor file ${this.filePath} unreadable (${reason}); starting fresh delta walks`,
+            );
             this.state = {};
         }
     }
 
-    get(upn: string, calendarId: string): string | null {
+    /**
+     * @returns The stored cursor, or `null` when the calendar has none
+     *   (never walked, or dropped after a 410 / stuck-cursor reset).
+     */
+    get(upn: string, calendarId: string): CalendarCursor | null {
         return this.state[upn]?.[calendarId] ?? null;
     }
 
-    async set(upn: string, calendarId: string, deltaLink: string): Promise<void> {
+    /** Store `cursor` for the calendar and flush the file. */
+    async set(upn: string, calendarId: string, cursor: CalendarCursor): Promise<void> {
         const forUpn = this.state[upn] ?? {};
-        forUpn[calendarId] = deltaLink;
+        forUpn[calendarId] = cursor;
         this.state[upn] = forUpn;
         await this.flush();
     }
 
+    /** Remove the calendar's cursor (no-op when absent) and flush the file. */
     async drop(upn: string, calendarId: string): Promise<void> {
         const forUpn = this.state[upn];
         if (!forUpn) {

@@ -3,6 +3,7 @@ import { type PluginTool, RESERVED_GROUP_NAMES, runJsonTool, ToolError } from "@
 import { isMap, parse, parseDocument, stringify } from "yaml";
 import { lintMcpConfigFile } from "../mcp/McpConfigLoader.js";
 import type { McpEnvVar } from "../mcp/McpEntry.js";
+import { isSecretMcpEnv, mcpEnvSecretName } from "../mcp/McpSecrets.js";
 import { appendEntry } from "../mcp/McpYamlAppender.js";
 import { removeMapEntry, writeConfigAtomically } from "../utils/ConfigDocument.js";
 import {
@@ -13,7 +14,7 @@ import {
 import { buildMcpExecuteCommandTool } from "./McpExecuteCommandTool.js";
 import { buildMcpRegistryDetailsTool } from "./McpRegistryDetailsTool.js";
 import { buildMcpRegistrySearchTool } from "./McpRegistrySearchTool.js";
-import { isSecretMcpEnv, MASKED_SECRET_VALUE } from "./SecretKeys.js";
+import { MASKED_SECRET_VALUE } from "./SecretKeys.js";
 
 /** Same id rule the `mcp.yml` linter enforces; repeated here for an early, specific error. */
 const MCP_ID_PATTERN = /^[a-z][a-z0-9]*$/;
@@ -97,9 +98,9 @@ function buildMcpAddTool(deps: ConfigToolsDeps): PluginTool<McpAddArgs, object> 
             "`entry`: { title, description, source: docker-mcp-registry|npm|pypi|external, image (docker) | " +
             "package + optional version (npm/pypi) | url (external), env?: [{name, value, is_secret?, description?}], " +
             "args?: string[], network?: {disable: boolean}, allowlist?/denylist?/approval?/privileged?: tool-name globs }. " +
-            'Secret env vars (is_secret or a name containing KEY/TOKEN/PASSWORD/SECRET) must have value "" — the user ' +
-            "enters them separately; the result lists them. The file is linted and restored on errors. Call config_reload " +
-            "to start the server.",
+            'Secret env vars (is_secret or a name containing KEY/TOKEN/PASSWORD/SECRET) must have value "" — their values ' +
+            "live in the secret store and the user enters them in a terminal; the result lists the commands. The file is " +
+            "linted and restored on errors. Call config_reload to start the server.",
         inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -145,9 +146,12 @@ function buildMcpAddTool(deps: ConfigToolsDeps): PluginTool<McpAddArgs, object> 
                         continue;
                     }
                     if (typeof env.value === "string" && env.value.length > 0) {
-                        throw secretRefusedError(`env ${env.name} of MCP ${id}`);
+                        throw secretRefusedError(
+                            `env ${env.name} of MCP ${id}`,
+                            mcpEnvSecretName(id, env.name),
+                        );
                     }
-                    secretsToEnter.push(env.name);
+                    secretsToEnter.push(mcpEnvSecretName(id, env.name));
                 }
                 try {
                     appendEntry(deps.mcpConfigFile, stringify({ [id]: entry }, { lineWidth: 0 }));
@@ -160,7 +164,7 @@ function buildMcpAddTool(deps: ConfigToolsDeps): PluginTool<McpAddArgs, object> 
                     secretsToEnter,
                     next:
                         secretsToEnter.length > 0
-                            ? "Ask the user to enter the listed secret env values (config_ask_secret when available, or by editing config/mcp.yml), then call config_reload."
+                            ? `Call config_reload, then ask the user to run ${secretsToEnter.map((name) => `\`familiar secrets set ${name}\``).join(", ")} in a terminal (never ask for the values in the chat); each command applies to the running daemon by itself.`
                             : "Call config_reload to start the server.",
                 };
             }, callCtx.toolRunContext),
@@ -258,7 +262,10 @@ function buildMcpSetEnvTool(deps: ConfigToolsDeps): PluginTool<McpSetEnvArgs, ob
                 );
                 const current = index >= 0 ? envList([items[index]])[0] : undefined;
                 if (isSecretMcpEnv(current ?? { name })) {
-                    throw secretRefusedError(`env ${name} of MCP ${id}`);
+                    throw secretRefusedError(
+                        `env ${name} of MCP ${id}`,
+                        mcpEnvSecretName(id, name),
+                    );
                 }
                 const added: Record<string, string> = { name, value: args.value };
                 if (args.description) {

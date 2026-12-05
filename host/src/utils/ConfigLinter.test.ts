@@ -31,31 +31,46 @@ core:
 inference:
   defaultProvider: openai
   defaultModel: gpt-5
-  apiKeys:
-    openai: REAL_KEY
 `);
         const result = lintConfigFile(file);
         assert.equal(result.ok, true, `unexpected errors: ${JSON.stringify(result.errors)}`);
         assert.deepEqual(result.errors, []);
     });
 
-    it("accepts a plugin-provided provider key under apiKeys", () => {
-        // Structural lint only: every provider lives under apiKeys now
-        // (customProviders is gone). Whether `featherless` resolves to a
-        // known provider is checked separately by validateConfiguredProviders.
+    it("reports credentials that moved to the secret store, naming the command", () => {
         const file = write(`
 core:
   postgresPassword: secret
   defaultChatChannel: cli
+  bastionToken: ${"a".repeat(32)}
 inference:
   defaultProvider: featherless
   defaultModel: zai-org/GLM-5.1
   apiKeys:
     featherless: REAL_KEY
+webserver:
+  auth:
+    users: [me@example.com]
+    trustedProxies:
+      authelia:
+        userHeader: Remote-User
+        secret: ${"s".repeat(32)}
 `);
         const result = lintConfigFile(file);
-        assert.equal(result.ok, true, `unexpected errors: ${JSON.stringify(result.errors)}`);
-        assert.deepEqual(result.errors, []);
+        assert.equal(result.ok, false);
+        assert.ok(
+            result.errors.some((e) =>
+                e.includes("familiar secrets set inference/keys/featherless"),
+            ),
+        );
+        assert.ok(
+            result.errors.some((e) => e.startsWith("core.bastionToken is no longer supported")),
+        );
+        assert.ok(
+            result.errors.some((e) =>
+                e.includes("familiar secrets set webserver/trusted-proxies/authelia"),
+            ),
+        );
     });
 });
 
@@ -94,25 +109,6 @@ describe("ConfigLinter — failure modes", () => {
         );
     });
 
-    it("flags defaultProvider when it doesn't match a configured provider", () => {
-        const file = write(`
-core:
-  postgresPassword: secret
-  defaultChatChannel: cli
-inference:
-  defaultProvider: openai
-  defaultModel: gpt-5
-`);
-        const result = lintConfigFile(file);
-        assert.equal(result.ok, false);
-        assert.ok(
-            result.errors.some(
-                (e) => e.includes("inference.defaultProvider") && e.includes("openai"),
-            ),
-            `expected a defaultProvider mismatch error in: ${JSON.stringify(result.errors)}`,
-        );
-    });
-
     it("warns (not errors) when llmDebugRetentionDays is malformed", () => {
         const file = write(`
 core:
@@ -122,8 +118,6 @@ inference:
   defaultProvider: openai
   defaultModel: gpt-5
   llmDebugRetentionDays: -1
-  apiKeys:
-    openai: REAL_KEY
 `);
         const result = lintConfigFile(file);
         assert.equal(result.ok, true, `unexpected errors: ${JSON.stringify(result.errors)}`);
@@ -142,8 +136,6 @@ core:
 inference:
   defaultProvider: openai
   defaultModel: gpt-5
-  apiKeys:
-    openai: REAL_KEY
 `);
         const result = lintConfigFile(file);
         assert.equal(result.ok, true, `unexpected errors: ${JSON.stringify(result.errors)}`);
@@ -162,8 +154,6 @@ core:
 inference:
   defaultProvider: openai
   defaultModel: gpt-5
-  apiKeys:
-    openai: REAL_KEY
 `);
         const result = lintConfigFile(file);
         assert.equal(result.ok, true, `unexpected errors: ${JSON.stringify(result.errors)}`);
@@ -182,8 +172,6 @@ core:
 inference:
   defaultProvider: openai
   defaultModel: gpt-5
-  apiKeys:
-    openai: REAL_KEY
 `);
         const result = lintConfigFile(file);
         assert.equal(result.ok, true);
@@ -204,8 +192,6 @@ core:
 inference:
   defaultProvider: openai
   defaultModel: gpt-5
-  apiKeys:
-    openai: REAL_KEY
 `);
             const result = lintConfigFile(file);
             assert.equal(result.ok, true);
@@ -226,8 +212,6 @@ core:
 inference:
   defaultProvider: openai
   defaultModel: gpt-5
-  apiKeys:
-    openai: REAL_KEY
 `);
         const result = lintConfigFile(file);
         assert.equal(result.ok, true, "malformed writablePaths must not block boot");
@@ -246,8 +230,6 @@ core:
 inference:
   defaultProvider: openai
   defaultModel: gpt-5
-  apiKeys:
-    openai: REAL_KEY
 python:
   packages:
     - numpy
@@ -271,8 +253,6 @@ core:
 inference:
   defaultProvider: openai
   defaultModel: gpt-5
-  apiKeys:
-    openai: REAL_KEY
 python:
   packages:
     - numpy
@@ -301,8 +281,6 @@ core:
 inference:
   defaultProvider: featherless
   defaultModel: workhorse
-  apiKeys:
-    featherless: REAL_KEY
 ${extra}
 `);
     }
@@ -344,36 +322,6 @@ ${extra}
     });
 });
 
-describe("ConfigLinter — core.bastionToken", () => {
-    function withToken(token: string): string {
-        return write(`
-core:
-  postgresPassword: secret
-  defaultChatChannel: cli
-  bastionToken: ${JSON.stringify(token)}
-inference:
-  defaultProvider: openai
-  defaultModel: gpt-5
-  apiKeys:
-    openai: REAL_KEY
-`);
-    }
-
-    it("accepts a token of at least 32 characters", () => {
-        const result = lintConfigFile(withToken("a".repeat(32)));
-        assert.equal(result.ok, true, `unexpected errors: ${JSON.stringify(result.errors)}`);
-    });
-
-    it("errors on a token that is too short", () => {
-        const result = lintConfigFile(withToken("short"));
-        assert.equal(result.ok, false);
-        assert.equal(
-            result.errors.some((e) => e.includes("core.bastionToken")),
-            true,
-        );
-    });
-});
-
 describe("ConfigLinter — webserver", () => {
     const base = `
 core:
@@ -382,8 +330,6 @@ core:
 inference:
   defaultProvider: openai
   defaultModel: gpt-5
-  apiKeys:
-    openai: REAL_KEY
 `;
 
     it("accepts a valid webserver group", () => {
@@ -427,14 +373,11 @@ inference:
     it("validates trusted proxies and the session lifetime", () => {
         const result = lintConfigFile(
             write(
-                `${base}webserver:\n  enabled: true\n  auth:\n    users: [me@example.com]\n    sessionDays: 0\n    trustedProxies:\n      good:\n        userHeader: Remote-User\n        secret: ${"s".repeat(32)}\n      short:\n        userHeader: Remote-User\n        secret: tooshort\n      noheader:\n        secret: ${"s".repeat(32)}\n`,
+                `${base}webserver:\n  enabled: true\n  auth:\n    users: [me@example.com]\n    sessionDays: 0\n    trustedProxies:\n      good:\n        userHeader: Remote-User\n      noheader:\n        publicUrl: https://example.com\n`,
             ),
         );
         assert.equal(result.ok, false);
         assert.ok(result.errors.some((e) => e.startsWith("webserver.auth.sessionDays")));
-        assert.ok(
-            result.errors.some((e) => e.startsWith("webserver.auth.trustedProxies.short.secret")),
-        );
         assert.ok(
             result.errors.some((e) =>
                 e.startsWith("webserver.auth.trustedProxies.noheader.userHeader"),
@@ -457,8 +400,6 @@ core:
 inference:
   defaultProvider: openai
   defaultModel: gpt-5
-  apiKeys:
-    openai: REAL_KEY
 `);
         const result = lintConfigFile(file);
         assert.equal(result.ok, true, `unexpected errors: ${JSON.stringify(result.errors)}`);
@@ -480,8 +421,6 @@ core:
 inference:
   defaultProvider: deepseek
   defaultModel: deepseek-v4-flash
-  apiKeys:
-    deepseek: REAL_KEY
 ${extra}
 `);
     }
@@ -507,11 +446,5 @@ ${extra}
         const result = lintConfigFile(withInference(`  concurrency: 2`));
         assert.equal(result.ok, false);
         assert.ok(result.errors.some((e) => e.includes("inference.concurrency must be a mapping")));
-    });
-
-    it("warns about a provider without an api key", () => {
-        const result = lintConfigFile(withInference(`  concurrency:\n    featherless: 1`));
-        assert.equal(result.ok, true);
-        assert.ok(result.warnings.some((w) => w.includes(`provider "featherless"`)));
     });
 });

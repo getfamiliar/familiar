@@ -11,7 +11,7 @@ import {
     secretRefusedError,
 } from "./ConfigToolSupport.js";
 import { buildMcpConfigTools } from "./McpConfigTools.js";
-import { isSecretConfigKey, maskSecrets } from "./SecretKeys.js";
+import { isPostgresPasswordKey, maskPostgresPassword } from "./SecretKeys.js";
 
 /**
  * Build the privileged config tools: `config_get` / `config_set` /
@@ -19,8 +19,10 @@ import { isSecretConfigKey, maskSecrets } from "./SecretKeys.js";
  * tools for `mcp.yml`. Edits only change the files; `config_reload`
  * applies them to the running daemon, so several edits land together.
  *
- * Secrets never pass through these tools: reads mask them, writes
- * refuse them (see {@link isSecretConfigKey}).
+ * Secrets never pass through these tools: credentials live in the
+ * secret store, and the one secret left in `config.yml` — the Postgres
+ * password — is masked on read and refused on write (see
+ * {@link isPostgresPasswordKey}).
  *
  * @param deps Files, live state and the reloader.
  * @returns The tools, registered by the host under `pluginId = "core"`.
@@ -47,8 +49,8 @@ function buildConfigGetTool(deps: ConfigToolsDeps): PluginTool<ConfigGetArgs, ob
         groups: [CONFIG_TOOL_GROUP],
         description:
             "Read config/config.yml as it is on disk, the whole file or the subtree at a dotted `key` " +
-            '(e.g. "mail", "inference.aliases"). Secrets (any key segment containing key/token/password/secret) ' +
-            'are masked: "***set***" when configured, null when empty. `pendingReload` lists keys whose file value ' +
+            '(e.g. "mail", "inference.aliases"). The Postgres password is masked ("***set***"); every other credential ' +
+            "lives in the secret store, not in this file. `pendingReload` lists keys whose file value " +
             "differs from what the daemon currently uses (call config_reload to apply them); `restartOnly` lists keys " +
             "that only apply after a daemon restart.",
         inputSchema: {
@@ -69,7 +71,7 @@ function buildConfigGetTool(deps: ConfigToolsDeps): PluginTool<ConfigGetArgs, ob
                 );
                 return {
                     key: key.length === 0 ? null : key,
-                    value: value === undefined ? null : maskSecrets(value, key),
+                    value: value === undefined ? null : maskPostgresPassword(value, key),
                     pendingReload,
                     restartOnly: RESTART_ONLY_CONFIG_KEYS,
                 };
@@ -91,8 +93,9 @@ function buildConfigSetTool(deps: ConfigToolsDeps): PluginTool<ConfigSetArgs, ob
         description:
             "Set one value in config/config.yml at a dotted `key` (intermediate mappings are created, comments are kept). " +
             "`value` is any JSON value (string, number, boolean, array, object). The file is linted after the write and " +
-            "restored if it became invalid. Secret keys (segments containing key/token/password/secret) are refused — " +
-            "the user enters those directly. Does NOT apply the change: call config_reload after your edits.",
+            "restored if it became invalid. core.postgresPassword is refused. Credentials (API keys, tokens) never go " +
+            "here: the user stores them with `familiar secrets set <name>` in a terminal. Does NOT apply the change: " +
+            "call config_reload after your edits.",
         inputSchema: {
             type: "object",
             additionalProperties: false,
@@ -105,7 +108,7 @@ function buildConfigSetTool(deps: ConfigToolsDeps): PluginTool<ConfigSetArgs, ob
         execute: (args, callCtx) =>
             runJsonTool(async () => {
                 const key = requireKey(args.key);
-                if (isSecretConfigKey(key)) {
+                if (isPostgresPasswordKey(key)) {
                     throw secretRefusedError(`config key ${key}`);
                 }
                 if (args.value === undefined) {

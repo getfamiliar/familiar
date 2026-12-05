@@ -1,27 +1,17 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import type { ConfigService } from "@getfamiliar/shared";
 import type { Bootstrap } from "../Bootstrap.js";
-
-/** Config key for an operator-pinned bastion token. */
-const CONFIG_KEY = "core.bastionToken";
 
 /** Random bytes behind a generated token (256 bits). */
 const GENERATED_TOKEN_BYTES = 32;
 
 /**
- * Resolve the shared secret the bastion requires on every request:
- * `core.bastionToken` from `config.yml` when set, otherwise a fresh
- * random token for this daemon run.
+ * Create the shared secret the bastion requires on every request: a
+ * fresh random token for this daemon run.
  *
- * @param config The host config service.
  * @returns The token string.
  */
-export function resolveBastionToken(config: ConfigService): string {
-    const configured = config.getString(CONFIG_KEY, null);
-    if (configured !== null && configured !== "") {
-        return configured;
-    }
+export function generateBastionToken(): string {
     return randomBytes(GENERATED_TOKEN_BYTES).toString("base64url");
 }
 

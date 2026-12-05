@@ -27,8 +27,6 @@ function configYaml(extra = ""): string {
 inference:
   defaultProvider: openai
   defaultModel: gpt-5
-  apiKeys:
-    openai: KEY
 ${extra}`;
 }
 
@@ -52,12 +50,19 @@ function buildReloader(calls: string[]) {
     config.getString("core.postgresPassword");
     const mcpRegistry = new McpRegistry(mcpConfigFile, silentLog);
     const pluginHost = {
+        listInferenceProviders: async () => ["openai"],
         modelMetadata: {
             lookupProvider: async (key: string) =>
                 key === "openai" ? { npmPackage: "@ai-sdk/openai" } : undefined,
         },
-        reloadPluginsForConfigChange: async (keys: readonly string[]) => {
+        reloadPluginsForChanges: async (
+            keys: readonly string[],
+            secrets: readonly string[] = [],
+        ) => {
             calls.push(`plugins:${keys.join(",")}`);
+            if (secrets.length > 0) {
+                calls.push(`plugin-secrets:${secrets.join(",")}`);
+            }
             return {
                 restarted: keys.some((k) => k.startsWith("telegram")) ? ["telegram"] : [],
                 failed: [],
@@ -71,7 +76,12 @@ function buildReloader(calls: string[]) {
         },
     } as unknown as PluginHost;
     const mcpGateway = {
-        applyDiff: async (diff: McpDiff) => calls.push(`gateway:+${diff.added.join(",")}`),
+        applyDiff: async (diff: McpDiff) => {
+            calls.push(`gateway:+${diff.added.join(",")}`);
+            if (diff.changed.length > 0) {
+                calls.push(`gateway:~${diff.changed.join(",")}`);
+            }
+        },
     } as unknown as McpGateway;
     const reloader = new DaemonReloader({
         configFile,
@@ -172,6 +182,33 @@ describe("DaemonReloader", () => {
         const report = await reloader.reload();
         assert.deepEqual(report.appliedKeys, ["webserver.enabled"]);
         assert.ok(calls.includes("webserver"));
+    });
+
+    it("applies changed secrets: webserver, the MCP owning it, and plugins", async () => {
+        writeFileSync(configFile, configYaml());
+        writeFileSync(
+            mcpConfigFile,
+            'github:\n  title: G\n  description: g\n  source: external\n  url: http://x\n  env:\n    - name: GITHUB_TOKEN\n      value: ""\n',
+        );
+        const calls: string[] = [];
+        const { reloader } = buildReloader(calls);
+        await reloader.reload();
+        calls.length = 0;
+
+        await reloader.reload({
+            changedSecrets: [
+                "webserver/trusted-proxies/authelia",
+                "mcp/github/GITHUB_TOKEN",
+                "mcp/unknown/X",
+            ],
+        });
+        assert.ok(calls.includes("webserver"));
+        assert.ok(calls.includes("gateway:~github"), `calls: ${calls.join(" | ")}`);
+        assert.ok(
+            calls.includes(
+                "plugin-secrets:webserver/trusted-proxies/authelia,mcp/github/GITHUB_TOKEN,mcp/unknown/X",
+            ),
+        );
     });
 
     it("refuses an MCP id that clashes with a plugin's tool group", async () => {
