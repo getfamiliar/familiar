@@ -19,6 +19,7 @@ import {
     ToolCallBus,
 } from "@getfamiliar/shared";
 import { defineCommand } from "citty";
+import { ApprovalGateway } from "../approvals/ApprovalGateway.js";
 import type { Bootstrap } from "../Bootstrap.js";
 import { bootstrap, isDevMode } from "../Bootstrap.js";
 import { Bastion } from "../bastion/Bastion.js";
@@ -515,10 +516,16 @@ export const startCommand = defineCommand({
                 log: log.child({ component: "reload-gateway" }),
             });
 
+            const approvalGateway = new ApprovalGateway({
+                service: pluginHost.approvals,
+                log: log.child({ component: "approval-gateway" }),
+            });
+
             for (const module of [
                 reverseProxy,
                 mcpGateway,
                 pluginToolsGateway,
+                approvalGateway,
                 containerToolsGateway,
                 promptGateway,
                 modelMetadataGateway,
@@ -612,6 +619,9 @@ export const startCommand = defineCommand({
                 }),
             ]);
             log.info("plugin daemons started");
+            // Approval channels are registered now: expire what ran out
+            // while the daemon was down and deliver what is still queued.
+            pluginHost.approvals.start();
 
             // Optional: a bind failure (port in use, privileged port) is
             // logged and the daemon keeps running; fix webserver.* and run
@@ -642,6 +652,8 @@ export const startCommand = defineCommand({
                 calendar: pluginHost.calendar,
                 mail: pluginHost.mail,
                 storage: pluginHost.storageProviders,
+                approvals: pluginHost.approvals,
+                approvalChannels: pluginHost.approvalChannels,
                 secretBroker: pluginHost.secretStore.broker,
                 secretProviders: pluginHost.secretStore.providers,
                 secretPatterns: [],
@@ -797,6 +809,7 @@ export const startCommand = defineCommand({
                         scheduledSubagentScheduler.stop(),
                     );
                     workspaceMergeCoordinator?.stop();
+                    pluginHost.approvals.stop();
                     await safeStop(log, "chat compactor", () => chatCompactor.stop());
                     await safeStop(log, "cron scheduler", () => cronScheduler.stop());
                     await safeStop(log, "workspace watcher", () => workspaceWatcher.stop());

@@ -60,6 +60,8 @@ interface HarnessOptions {
     readonly retryCap?: number;
     readonly maxConcurrentAgentruns?: number;
     readonly serialKeyFor?: SchedulerDeps["serialKeyFor"];
+    readonly approvalClient?: SchedulerDeps["approvalClient"];
+    readonly subscribeApprovalDecisions?: SchedulerDeps["subscribeApprovalDecisions"];
 }
 
 /**
@@ -147,6 +149,8 @@ function buildHarness(opts: HarnessOptions): Harness {
             maxConcurrentAgentruns: opts.maxConcurrentAgentruns ?? 1,
         }),
         serialKeyFor: opts.serialKeyFor,
+        approvalClient: opts.approvalClient,
+        subscribeApprovalDecisions: opts.subscribeApprovalDecisions,
         subscribeChanges: (handler) => agentRunBus.subscribe(() => handler()),
     };
 
@@ -1100,5 +1104,117 @@ describe("AgentrunScheduler — disaster recovery", () => {
 
         abort.abort();
         await running;
+    });
+});
+
+describe("AgentrunScheduler — approval waits", () => {
+    it("parks a gated call without a slot or step timer and resumes it after the decision", async () => {
+        let decide!: (agentrunId: string, toolCallId: string) => void;
+        let harness!: Harness;
+        const requests: unknown[] = [];
+        const approvalClient: NonNullable<SchedulerDeps["approvalClient"]> = {
+            request: async (input) => {
+                requests.push(input);
+                return { status: "pending", approvalId: "k7m2qa" };
+            },
+            resume: async () => ({ status: "executed", result: { sent: true } }),
+        };
+        const gate = (ctx: AgentRunnerContext): Promise<unknown> =>
+            (
+                harness.scheduler as unknown as {
+                    runApprovalGate(
+                        row: AgentRunRow,
+                        toolKey: string,
+                        args: unknown,
+                        toolCallId: string,
+                        limit: number,
+                    ): Promise<unknown>;
+                }
+            ).runApprovalGate(ctx.row, "mail_send", { to: "a@example.com" }, "call-1", 1000);
+        harness = buildHarness({
+            behaviors: {
+                gated: async (ctx) => {
+                    // Tools run after the first model call, never synchronously in run().
+                    await flush();
+                    return JSON.stringify(await gate(ctx));
+                },
+                other: async () => "other done",
+            },
+            stepTimeoutMs: 1000,
+            maxConcurrentAgentruns: 1,
+            approvalClient,
+            subscribeApprovalDecisions: (handler) => {
+                decide = handler;
+                return () => {};
+            },
+        });
+        try {
+            const { root } = await seedRootAgentrun(harness.eventBus, harness.agentRunBus, "gated");
+            for (
+                let i = 0;
+                i < 10 && harness.store.agentruns.get(root.id)?.state !== "waiting";
+                i++
+            ) {
+                await flush();
+            }
+            assert.equal(harness.store.agentruns.get(root.id)?.state, "waiting");
+            assert.equal(requests.length, 1);
+
+            // The slot is free: another run completes while the gated one waits,
+            // and hours on the clock don't trip the step timeout.
+            const { root: other } = await seedRootAgentrun(
+                harness.eventBus,
+                harness.agentRunBus,
+                "other",
+            );
+            const otherDone = await waitForTerminal(harness.agentRunBus, harness.store, other.id);
+            assert.equal(otherDone.state, "done");
+            harness.clock.advance(6 * 60 * 60 * 1000);
+
+            decide(root.id, "call-1");
+            const settled = await waitForTerminal(harness.agentRunBus, harness.store, root.id);
+            assert.equal(settled.state, "done");
+            assert.equal(settled.resultText, JSON.stringify({ sent: true }));
+        } finally {
+            await harness.stop();
+        }
+    });
+
+    it("turns a denial into a tool error for the model", async () => {
+        let harness!: Harness;
+        harness = buildHarness({
+            behaviors: {
+                gated: async (ctx) => {
+                    await flush();
+                    try {
+                        await (
+                            harness.scheduler as unknown as {
+                                runApprovalGate(...args: unknown[]): Promise<unknown>;
+                            }
+                        ).runApprovalGate(ctx.row, "mail_send", {}, "call-1", 1000);
+                        return "executed";
+                    } catch (err) {
+                        return `refused: ${(err as Error).message}`;
+                    }
+                },
+            },
+            approvalClient: {
+                request: async () => ({
+                    status: "denied",
+                    code: "ApprovalDenied",
+                    message: "The user denied the call.",
+                }),
+                resume: async () => {
+                    throw new Error("not called");
+                },
+            },
+        });
+        try {
+            const { root } = await seedRootAgentrun(harness.eventBus, harness.agentRunBus, "gated");
+            const settled = await waitForTerminal(harness.agentRunBus, harness.store, root.id);
+            assert.equal(settled.resultText, "refused: The user denied the call.");
+        } finally {
+            await harness.stop();
+        }
     });
 });

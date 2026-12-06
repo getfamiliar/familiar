@@ -1,5 +1,7 @@
 import {
     type AgentRunRow,
+    type ApprovalDecisionResult,
+    type ApprovalView,
     type ChatMessage,
     DaemonStoppedError,
     EVENT_PRIORITY,
@@ -13,6 +15,7 @@ import {
 } from "@getfamiliar/shared";
 import { buildUploadFiles, type ChatUpload, isInlineImage, listChatFiles } from "./ChatFiles.js";
 import {
+    type ChatApprovalDto,
     type ChatFileDto,
     type ChatHistoryDto,
     type ChatRunDto,
@@ -43,6 +46,8 @@ export interface ChatHandlerCatalog {
 export interface ChatHubDeps {
     readonly chat: HostContext["chat"];
     readonly events: HostContext["events"];
+    /** Approval gate: the hub shows requests for the web channel as cards. */
+    readonly approvals: HostContext["approvals"];
     readonly handlers: ChatHandlerCatalog;
     readonly scratch: Pick<HostContext["scratch"], "listFiles" | "resolveFile">;
     /** Mount of the chat API (`/plugins/web-chat/api`), for download URLs. */
@@ -103,6 +108,8 @@ export class ChatHub {
     /** Events of in-flight turns that already got an assistant message. */
     private readonly answeredEvents = new Set<string>();
     private readonly retentionTimers = new Set<NodeJS.Timeout>();
+    /** Open approval requests on the web channel, by id. */
+    private readonly approvals = new Map<string, ChatApprovalDto>();
     private unsubscribe: (() => Promise<void>) | null = null;
 
     /**
@@ -118,6 +125,21 @@ export class ChatHub {
      * yet, so assistant messages stay undelivered until a tab is open).
      */
     async start(): Promise<void> {
+        this.deps.approvals.registerChannel(WEB_CHAT_CHANNEL, {
+            send: async (view) => {
+                this.showApproval(view);
+                return `web:${view.id}`;
+            },
+            markResolved: async (_messageRef, view) => {
+                this.showApproval(view);
+            },
+        });
+        // Requests delivered before a restart are still open: show them again.
+        for (const view of await this.deps.approvals.listPending()) {
+            if (view.channel === WEB_CHAT_CHANNEL) {
+                this.approvals.set(view.id, toApprovalDto(view));
+            }
+        }
         this.unsubscribe = await this.deps.chat.subscribe(
             { channelId: WEB_CHAT_CHANNEL },
             (message) => Promise.resolve(this.onChatMessage(message)),
@@ -133,6 +155,7 @@ export class ChatHub {
         }
         this.retentionTimers.clear();
         this.turns.clear();
+        this.approvals.clear();
         this.answeredEvents.clear();
         this.clients.clear();
         await unsubscribe?.();
@@ -147,7 +170,11 @@ export class ChatHub {
      */
     addClient(client: ChatClient): () => void {
         this.clients.add(client);
-        client({ type: "snapshot", turns: [...this.turns.values()].map(toTurnDto) });
+        client({
+            type: "snapshot",
+            turns: [...this.turns.values()].map(toTurnDto),
+            approvals: [...this.approvals.values()],
+        });
         return () => {
             this.clients.delete(client);
         };
@@ -197,7 +224,11 @@ export class ChatHub {
      * @throws {ChatInputError} For an empty message, a builtin (handled by
      *   the page), an unknown handler path or too many / too large files.
      */
-    async send(text: string, uploads: readonly ChatUpload[] = []): Promise<string> {
+    async send(
+        text: string,
+        uploads: readonly ChatUpload[] = [],
+        sender?: string,
+    ): Promise<string> {
         validateUploads(uploads);
         const { files, names } = buildUploadFiles(uploads);
         const parsed = parseChatInput(text, WEB_CHAT_BUILTINS);
@@ -222,7 +253,8 @@ export class ChatHub {
             steps: [],
             error: null,
         };
-        const event = buildNewEvent(parsed, names);
+        const built = buildNewEvent(parsed, names);
+        const event = sender === undefined ? built : { ...built, chatSender: sender };
         const handle = await this.deps.events.emit(files.length > 0 ? { ...event, files } : event, {
             onAgentRun: (row) => this.onAgentRun(turn, row),
             onStep: (step) => this.onStep(turn, step),
@@ -235,6 +267,50 @@ export class ChatHub {
             (err: unknown) => this.onFailed(turn, err),
         );
         return handle.id;
+    }
+
+    /**
+     * Record the user's decision on an approval card.
+     *
+     * @param id Approval id.
+     * @param decision Allow or deny.
+     * @param feedback Optional text handed to the assistant on a denial.
+     * @param login Login of the signed-in user.
+     * @returns The gate's answer.
+     */
+    async decideApproval(
+        id: string,
+        decision: "allow" | "deny",
+        feedback: string | undefined,
+        login: string,
+    ): Promise<ApprovalDecisionResult> {
+        const result = await this.deps.approvals.decide({
+            id,
+            channelId: WEB_CHAT_CHANNEL,
+            decision,
+            feedback,
+            decidedBy: `web:${login}`,
+        });
+        if (!result.isRecorded && result.view !== undefined) {
+            this.showApproval(result.view);
+        }
+        return result;
+    }
+
+    /**
+     * Show (or update) an approval card in every tab; settled requests
+     * leave the open set.
+     *
+     * @param view The approval.
+     */
+    private showApproval(view: ApprovalView): void {
+        const dto = toApprovalDto(view);
+        if (dto.status === "pending") {
+            this.approvals.set(dto.id, dto);
+        } else {
+            this.approvals.delete(dto.id);
+        }
+        this.broadcast({ type: "approval", approval: dto });
     }
 
     /**
@@ -417,6 +493,28 @@ export class ChatHub {
             }
         }
     }
+}
+
+/**
+ * Project an approval onto the page's wire shape.
+ *
+ * @param view The approval.
+ * @returns The card data.
+ */
+function toApprovalDto(view: ApprovalView): ChatApprovalDto {
+    return {
+        id: view.id,
+        status: view.status,
+        tool: view.tool,
+        summary: view.summary,
+        parameters: view.parameters,
+        originType: view.originType,
+        originTopic: view.originTopic,
+        createdAt: view.createdAt,
+        expiresAt: view.expiresAt,
+        decidedBy: view.decidedBy,
+        feedback: view.feedback,
+    };
 }
 
 /**

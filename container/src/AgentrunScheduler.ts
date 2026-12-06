@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import {
     AGENTRUNS_CHANNEL,
     type AgentRunBus,
     type AgentRunRow,
+    APPROVALS_DECIDED_CHANNEL,
     type BannerBus,
     type EventBus,
     type FileReadBus,
@@ -13,6 +15,7 @@ import {
     type ScheduledSubagentBus,
     type StepResultBus,
     type ToolCallBus,
+    ToolError,
 } from "@getfamiliar/shared";
 import type { AgentRunner, AgentRunnerContext } from "./agent-runner/AgentRunner.js";
 import { AgentRunTimeoutError } from "./agent-runner/AgentRunTimeoutError.js";
@@ -20,6 +23,7 @@ import { formatInferenceError } from "./agent-runner/formatInferenceError.js";
 import { RetryableModelException } from "./agent-runner/RetryableModelException.js";
 import { StepLimitReachedError } from "./agent-runner/StepLimitReachedError.js";
 import type { ChatManager } from "./chat/ChatManager.js";
+import { type ApprovalClient, unwrapGateResponse } from "./host-tools/ApprovalClient.js";
 import type { HostToolsClient } from "./host-tools/HostToolsClient.js";
 import type { McpClientPool } from "./mcp/McpClientPool.js";
 import type { Clock, TimerHandle } from "./testing/MockClock.js";
@@ -155,12 +159,44 @@ export interface SchedulerDeps {
      * input-event watcher being the main case).
      */
     readonly subscribeChanges: (handler: () => void) => () => void;
+    /**
+     * Client of the host's approval gate. Optional — without it,
+     * approval-level tools refuse (tests, catalog paths).
+     */
+    readonly approvalClient?: Pick<ApprovalClient, "request" | "resume">;
+    /**
+     * Subscribe to approval decisions (`approvals_decided`): the handler
+     * gets the waiting agentrun and tool-call id. Production listens on
+     * postgres ({@link subscribeApprovalDecisions}); optional for tests.
+     */
+    readonly subscribeApprovalDecisions?: (
+        handler: (agentrunId: string, toolCallId: string) => void,
+    ) => () => void;
 }
 
-interface Waiter {
+/** A parked `start_subagent` call, resolved with the child's settled row. */
+interface ChildWaiter {
+    readonly kind: "child";
     readonly childId: string;
     readonly resolve: (row: AgentRunRow) => void;
     readonly reject: (err: Error) => void;
+}
+
+/** A tool call parked on an approval, resolved once the user decided. */
+interface ApprovalWaiter {
+    readonly kind: "approval";
+    readonly toolCallId: string;
+    /** Set when the decision NOTIFY arrived; the run may resume. */
+    isDecided: boolean;
+    readonly resolve: () => void;
+    readonly reject: (err: Error) => void;
+}
+
+type Waiter = ChildWaiter | ApprovalWaiter;
+
+/** Key of an approval waiter in {@link ActiveAgent.waiters} (child waiters use the child id). */
+function approvalWaiterKey(toolCallId: string): string {
+    return `approval:${toolCallId}`;
 }
 
 interface ActiveAgent {
@@ -172,8 +208,19 @@ interface ActiveAgent {
     /** Resolves with the runner's final text or rejects with the runner's error. */
     readonly runPromise: Promise<string>;
     readonly abortController: AbortController;
-    /** Parked `waitForSubagent` calls, keyed by the child agentrun id. */
+    /**
+     * Parked calls: `waitForSubagent` keyed by the child agentrun id,
+     * approval waits keyed by {@link approvalWaiterKey}.
+     */
     readonly waiters: Map<string, Waiter>;
+    /**
+     * Tool calls of this run that submitted a gated call and may still
+     * park; a decision NOTIFY arriving before they park is remembered in
+     * {@link decidedApprovals}.
+     */
+    readonly expectedApprovals: Set<string>;
+    /** Tool calls whose approval was decided before they parked. */
+    readonly decidedApprovals: Set<string>;
     /** `true` while the runner is parked on at least one waiter. */
     paused: boolean;
     /**
@@ -258,6 +305,10 @@ export class AgentrunScheduler {
         await this.deps.recovery.recover();
 
         const unsubscribe = this.deps.subscribeChanges(() => this.tick());
+        const unsubscribeApprovals =
+            this.deps.subscribeApprovalDecisions?.((agentrunId, toolCallId) => {
+                void this.onApprovalDecided(agentrunId, toolCallId);
+            }) ?? (() => {});
 
         // Pull whatever the recovery exposed before we register for
         // wake hints — covers the cold-start case where no NOTIFY
@@ -280,6 +331,7 @@ export class AgentrunScheduler {
         log.info("agentrun scheduler shutting down");
         this.isShuttingDown = true;
         unsubscribe();
+        unsubscribeApprovals();
 
         // Abort every active runner. The runners' promises settle with
         // an AbortError; `onRunSettled` short-circuits the DB writes
@@ -450,6 +502,8 @@ export class AgentrunScheduler {
             runPromise: undefined as unknown as Promise<string>, // filled below
             abortController,
             waiters: new Map(),
+            expectedApprovals: new Set(),
+            decidedApprovals: new Set(),
             paused: false,
             isWaitingForInference: false,
             timeoutHandle: null,
@@ -504,10 +558,16 @@ export class AgentrunScheduler {
 
         // Resolve every parked waiter. Fetch each child's settled row
         // through the bus so the tool callback receives an up-to-date
-        // snapshot (including resultText / error).
-        const entries = [...active.waiters.entries()];
+        // snapshot (including resultText / error). Approval waiters just
+        // continue: the tool fetches its outcome from the host.
+        const entries = [...active.waiters.values()];
         active.waiters.clear();
-        for (const [childId, waiter] of entries) {
+        for (const waiter of entries) {
+            if (waiter.kind === "approval") {
+                waiter.resolve();
+                continue;
+            }
+            const childId = waiter.childId;
             const child = await agentRunBus.getById(childId);
             if (!child) {
                 waiter.reject(new Error(`child agentrun ${childId} disappeared`));
@@ -524,11 +584,24 @@ export class AgentrunScheduler {
      * resume.
      */
     private async waitForSubagent(parentId: string, childId: string): Promise<AgentRunRow> {
-        const { agentRunBus, clock } = this.deps;
         const active = this.active.get(parentId);
         if (!active) {
             throw new Error(`waitForSubagent: parent ${parentId} is not in the active map`);
         }
+        await this.pause(active);
+        return new Promise<AgentRunRow>((resolve, reject) => {
+            active.waiters.set(childId, { kind: "child", childId, resolve, reject });
+        });
+    }
+
+    /**
+     * Park a run: stop its step timer, mark it paused (its executing slot
+     * is free), flip it to `waiting`. A no-op for a run already paused by
+     * a parallel tool call.
+     */
+    private async pause(active: ActiveAgent): Promise<void> {
+        const { agentRunBus, clock } = this.deps;
+        const parentId = active.id;
 
         // First waiter in this pause window: stop the timer, mark
         // paused, flip DB state. The parent is parked mid-step inside
@@ -548,10 +621,143 @@ export class AgentrunScheduler {
             // Pausing freed our executing slot — let the picker run.
             this.tick();
         }
+    }
 
-        return new Promise<AgentRunRow>((resolve, reject) => {
-            active.waiters.set(childId, { childId, resolve, reject });
+    /**
+     * Run one call of an approval-level tool through the host's approval
+     * gate. A `pending` answer parks the run (slot freed, step timer off)
+     * until the decision NOTIFY; then the outcome is fetched from the host.
+     *
+     * @param row The calling agentrun.
+     * @param toolKey Agent-facing tool key.
+     * @param args The model's arguments.
+     * @param toolCallId The model's tool-call id, if the SDK passed one.
+     * @param limit Inline result budget in tokens.
+     * @returns The tool's result.
+     * @throws ToolError for a denial, expiry or failure.
+     */
+    private async runApprovalGate(
+        row: AgentRunRow,
+        toolKey: string,
+        args: unknown,
+        toolCallId: string | undefined,
+        limit: number,
+    ): Promise<unknown> {
+        const client = this.deps.approvalClient;
+        const active = this.active.get(row.id);
+        if (client === undefined || active === undefined) {
+            throw new ToolError(
+                "ApprovalUnavailable",
+                `Tool "${toolKey}" needs the user's approval, but the approval gate is not available; the call was refused.`,
+            );
+        }
+        const callId = toolCallId ?? randomUUID();
+        active.expectedApprovals.add(callId);
+        try {
+            let response = await client.request({
+                agentrunId: row.id,
+                toolCallId: callId,
+                tool: toolKey,
+                args,
+                toolCallOffloadingLimit: limit,
+            });
+            while (response.status === "pending") {
+                this.deps.log.info(
+                    { agentrunId: row.id, approvalId: response.approvalId, tool: toolKey },
+                    `agentrun ${row.id} waits for approval ${response.approvalId} of tool ${toolKey}`,
+                );
+                await this.waitForApproval(active, callId);
+                response = await client.resume({
+                    agentrunId: row.id,
+                    approvalId: response.approvalId,
+                    toolCallOffloadingLimit: limit,
+                });
+            }
+            return unwrapGateResponse(response);
+        } finally {
+            active.expectedApprovals.delete(callId);
+            active.decidedApprovals.delete(callId);
+        }
+    }
+
+    /**
+     * Park until the approval of `toolCallId` was decided. Returns at once
+     * when the decision NOTIFY already arrived.
+     */
+    private async waitForApproval(active: ActiveAgent, toolCallId: string): Promise<void> {
+        if (active.decidedApprovals.delete(toolCallId)) {
+            return;
+        }
+        await this.pause(active);
+        await new Promise<void>((resolve, reject) => {
+            const signal = active.abortController.signal;
+            const onAbort = () => {
+                active.waiters.delete(approvalWaiterKey(toolCallId));
+                reject(signal.reason instanceof Error ? signal.reason : new Error("aborted"));
+            };
+            if (signal.aborted) {
+                onAbort();
+                return;
+            }
+            signal.addEventListener("abort", onAbort, { once: true });
+            active.waiters.set(approvalWaiterKey(toolCallId), {
+                kind: "approval",
+                toolCallId,
+                isDecided: false,
+                resolve: () => {
+                    signal.removeEventListener("abort", onAbort);
+                    resolve();
+                },
+                reject,
+            });
+            // The decision may have landed while we paused.
+            if (active.decidedApprovals.delete(toolCallId)) {
+                const waiter = active.waiters.get(approvalWaiterKey(toolCallId));
+                if (waiter?.kind === "approval") {
+                    waiter.isDecided = true;
+                }
+                void this.resumeIfReady(active);
+            }
         });
+    }
+
+    /**
+     * An approval of one of our runs was decided (NOTIFY). Wake the parked
+     * call, or remember the decision for a call that hasn't parked yet.
+     */
+    private async onApprovalDecided(agentrunId: string, toolCallId: string): Promise<void> {
+        const active = this.active.get(agentrunId);
+        if (active === undefined) {
+            return;
+        }
+        const waiter = active.waiters.get(approvalWaiterKey(toolCallId));
+        if (waiter?.kind === "approval") {
+            waiter.isDecided = true;
+            await this.resumeIfReady(active);
+            return;
+        }
+        if (active.expectedApprovals.has(toolCallId)) {
+            active.decidedApprovals.add(toolCallId);
+        }
+    }
+
+    /**
+     * Re-pend a paused run once nothing it waits for is open: every
+     * approval decided and every started child settled.
+     */
+    private async resumeIfReady(active: ActiveAgent): Promise<void> {
+        if (!active.paused || this.isShuttingDown || hasUndecidedApproval(active)) {
+            return;
+        }
+        const { agentRunBus } = this.deps;
+        const isWaitingForChild = [...active.waiters.values()].some((w) => w.kind === "child");
+        if (isWaitingForChild && !(await agentRunBus.areAllStartedChildrenSettled(active.id))) {
+            return;
+        }
+        const row = await agentRunBus.getById(active.id);
+        if (row?.state === "waiting") {
+            await agentRunBus.update(active.id, { state: "pending" });
+        }
     }
 
     /**
@@ -678,7 +884,9 @@ export class AgentrunScheduler {
         if (row.calltype === "started" && row.parentAgentrunId) {
             const parentId = row.parentAgentrunId;
             const allDone = await agentRunBus.areAllStartedChildrenSettled(parentId);
-            if (allDone) {
+            const parentActive = this.active.get(parentId);
+            const isApprovalOpen = parentActive !== undefined && hasUndecidedApproval(parentActive);
+            if (allDone && !isApprovalOpen) {
                 const parent = await agentRunBus.getById(parentId);
                 if (parent?.state === "waiting") {
                     await agentRunBus.update(parentId, { state: "pending" });
@@ -796,6 +1004,7 @@ export class AgentrunScheduler {
             toolHeuristicRunWindow,
         } = this.deps.settings();
         const waitForSubagent = (childId: string) => this.waitForSubagent(row.id, childId);
+        const hasApprovalGate = this.deps.approvalClient !== undefined;
 
         const runnerLog = log.child({
             component: "agent-runner",
@@ -821,6 +1030,16 @@ export class AgentrunScheduler {
                     offloadTokenThreshold,
                 );
                 return ToolsFactory.build({
+                    approvalGate: hasApprovalGate
+                        ? (toolKey, args, toolCallId) =>
+                              this.runApprovalGate(
+                                  row,
+                                  toolKey,
+                                  args,
+                                  toolCallId,
+                                  offloadTokenThreshold,
+                              )
+                        : undefined,
                     chat,
                     eventId: row.eventId,
                     tools,
@@ -882,6 +1101,44 @@ export class AgentrunScheduler {
             log: runnerLog,
         };
     }
+}
+
+/** Whether any approval the run is parked on is still undecided. */
+function hasUndecidedApproval(active: ActiveAgent): boolean {
+    for (const waiter of active.waiters.values()) {
+        if (waiter.kind === "approval" && !waiter.isDecided) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Production wiring helper for the Scheduler's
+ * `subscribeApprovalDecisions`: listens on `approvals_decided` and hands
+ * the waiting agentrun and tool-call id (payload `<agentrunId>:<toolCallId>`)
+ * to `handler`.
+ */
+export function subscribeApprovalDecisions(
+    connection: PostgresConnection,
+    handler: (agentrunId: string, toolCallId: string) => void,
+): () => void {
+    const wrapper: NotificationHandler = (payload) => {
+        const colon = payload.indexOf(":");
+        if (colon <= 0) {
+            return;
+        }
+        handler(payload.slice(0, colon), payload.slice(colon + 1));
+    };
+    void connection.listen(APPROVALS_DECIDED_CHANNEL, wrapper);
+    let disposed = false;
+    return () => {
+        if (disposed) {
+            return;
+        }
+        disposed = true;
+        void connection.unlisten(APPROVALS_DECIDED_CHANNEL, wrapper);
+    };
 }
 
 /**

@@ -369,10 +369,10 @@ tool can be listed and visible yet still refuse to execute:
 | Level | Who can run it |
 | --- | --- |
 | `default` | Anyone. Read-only or low-risk tools. |
-| `approval` | Meant to require explicit user approval. The approval gate is not built yet; **until it is, `approval` behaves like `privileged`** — refused in non-privileged runs. |
+| `approval` | Every call waits for the user's explicit approval ([approvals.md](approvals.md)); the host executes the tool through its own MCP connection once allowed. The gateway refuses a direct `tools/call` from the container with JSON-RPC error `-32001`. |
 | `privileged` | Only **privileged** runs — those descending from trusted user input (the cli-chat REPL, an allowlisted Telegram sender). |
 
-A non-privileged run that calls an `approval`/`privileged` tool gets a `PrivilegeDenied` tool error
+A non-privileged run that calls a `privileged` tool gets a `PrivilegeDenied` tool error
 explaining why; the tool stays visible in `tool_list`. Container built-in and plugin tool levels are
 set in code (e.g. `mail_send_*` = `approval`); **MCP tool levels come from `mcp.yml`** (next
 section). `tool_list` reports each tool's level, and `familiar tools list` badges the non-`default`
@@ -496,9 +496,6 @@ atlassian:
 
 - A CLI helper that fetches a `server.yaml` URL from the Docker MCP registry and writes a
   translated entry into `mcp.yml`.
-- The **approval gate**: `approval`-level tools currently fall back to `privileged` (refused in
-  non-privileged runs). A real flow — pause the run, prompt the user, resume on approval — is
-  planned; when it lands, `approval` graduates from "privileged-only" to "ask the user".
 - Host-side (gateway) enforcement of MCP `allowlist`/`denylist`: today the gateway serves every tool
   and the container applies the `mcp.yml` gating. Moving allow/deny into the gateway (so a denied
   tool never crosses to the container) only matters once we don't fully trust the agent — the real

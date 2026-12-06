@@ -1,8 +1,25 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, it } from "node:test";
+import { after, afterEach, before, describe, it } from "node:test";
 import { describeGraphUrl, GraphTimeoutError, graphFetch } from "./GraphHttp.js";
 
 const originalFetch = globalThis.fetch;
+
+/**
+ * `graphFetch` unrefs its time-limit timer on purpose (a hanging request
+ * must not keep the process alive). In these tests that timer is the
+ * only pending work, and Node 22's test runner cancels a test whose
+ * promise is pending once the event loop has nothing ref'd left — so
+ * keep the loop alive with a ref'd no-op interval for the whole file.
+ */
+let keepAlive: NodeJS.Timeout | undefined;
+
+before(() => {
+    keepAlive = setInterval(() => {}, 60_000);
+});
+
+after(() => {
+    clearInterval(keepAlive);
+});
 
 afterEach(() => {
     globalThis.fetch = originalFetch;

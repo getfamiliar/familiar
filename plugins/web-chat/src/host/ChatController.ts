@@ -7,7 +7,11 @@ import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
 import type { ChatUpload } from "./ChatFiles.js";
 import { type ChatDownload, type ChatHub, ChatInputError, MAX_HISTORY_PAGE } from "./ChatHub.js";
-import { type ChatServerEvent, MAX_UPLOAD_BYTES } from "./ChatProtocol.js";
+import {
+    type ChatApprovalDecisionDto,
+    type ChatServerEvent,
+    MAX_UPLOAD_BYTES,
+} from "./ChatProtocol.js";
 
 /** Room for the multipart framing and the text on top of the attachments. */
 const BODY_OVERHEAD_BYTES = 1024 * 1024;
@@ -33,6 +37,7 @@ export interface PageAssetHandler {
  *   with `text` and any number of `files` (`{ eventId }`, or 400 / 413 `{ error }`)
  * - `GET  /api/files/:eventId/:name` — download a file of an event's scratch folder
  * - `GET  /api/handlers` — slash paths for autocompletion
+ * - `POST /api/approvals/:id` — decide an approval request: `{ decision, feedback? }`
  * - `GET  /api/events` — server-sent events (`snapshot`, `message`, `turn`)
  * - `GET  /page/*` — the page module
  *
@@ -73,7 +78,11 @@ export function buildChatController(hub: () => ChatHub, page: PageAssetHandler):
                 return c.json({ error: input.error }, 400);
             }
             try {
-                return c.json({ eventId: await hub().send(input.text, input.uploads) }, 202);
+                const sender = `web:${c.get("principal").login}`;
+                return c.json(
+                    { eventId: await hub().send(input.text, input.uploads, sender) },
+                    202,
+                );
             } catch (err) {
                 if (err instanceof ChatInputError) {
                     return c.json({ error: err.message }, 400);
@@ -92,6 +101,29 @@ export function buildChatController(hub: () => ChatHub, page: PageAssetHandler):
     });
 
     app.get("/api/handlers", async (c) => c.json(await hub().handlerPaths()));
+
+    app.post("/api/approvals/:id", async (c) => {
+        let body: Partial<ChatApprovalDecisionDto>;
+        try {
+            body = (await c.req.json()) as Partial<ChatApprovalDecisionDto>;
+        } catch {
+            return c.json({ error: "expected a JSON body { decision, feedback? }" }, 400);
+        }
+        if (body.decision !== "allow" && body.decision !== "deny") {
+            return c.json({ error: 'decision must be "allow" or "deny"' }, 400);
+        }
+        const feedback = typeof body.feedback === "string" ? body.feedback : undefined;
+        const result = await hub().decideApproval(
+            c.req.param("id"),
+            body.decision,
+            feedback,
+            c.get("principal").login,
+        );
+        return c.json(
+            { isRecorded: result.isRecorded, message: result.message },
+            result.isRecorded ? 200 : 409,
+        );
+    });
 
     app.get("/api/events", (c) =>
         streamSSE(c, async (stream) => {

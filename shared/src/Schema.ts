@@ -1,3 +1,5 @@
+import { APPROVALS_DECIDED_CHANNEL } from "./Approval.js";
+
 /**
  * SQL that defines the bus-state schema. Idempotent: every statement is
  * `IF NOT EXISTS` / `CREATE OR REPLACE` / `DROP IF EXISTS`, so it's safe
@@ -665,6 +667,65 @@ CREATE TABLE IF NOT EXISTS secret_access_log (
 
 CREATE INDEX IF NOT EXISTS secret_access_log_name_at_idx
   ON secret_access_log (name, at);
+
+-- ───────── approvals ─────────
+--
+-- The approval gate (host/src/approvals/): one row per tool call of an
+-- approval-level tool the user has to allow. Owned by the host; the agent
+-- container never reads or writes it — it only receives the
+-- approvals_decided NOTIFY that wakes the parked run.
+--   hash          sha256 over origin event id, tool key and canonical args;
+--                 a replayed run finds its earlier approval through it.
+--   waiting_*     the run (and tool call) currently parked on the approval;
+--                 re-pointed when a replay attaches.
+--   prepared_at   summary run finished (or failed); ready for delivery.
+--   delivered_at  request reached the chat channel.
+--   message_ref   channel-specific reference of the request message.
+CREATE TABLE IF NOT EXISTS approvals (
+  id                    text PRIMARY KEY,
+  hash                  text NOT NULL,
+  origin_type           text NOT NULL CHECK (origin_type IN ('chat', 'handler')),
+  origin_id             bigint NOT NULL,
+  origin_topic          text NOT NULL,
+  tool                  text NOT NULL,
+  args                  jsonb NOT NULL DEFAULT '{}'::jsonb,
+  summary               text,
+  status                text NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('pending', 'allowed', 'denied', 'expired', 'superseded', 'consumed')),
+  feedback              text,
+  channel               text,
+  message_ref           text,
+  waiting_agentrun_id   bigint,
+  waiting_tool_call_id  text,
+  created_at            timestamptz NOT NULL DEFAULT now(),
+  expires_at            timestamptz NOT NULL,
+  prepared_at           timestamptz,
+  delivered_at          timestamptz,
+  decided_at            timestamptz,
+  decided_by            text,
+  decided_via           text
+);
+
+CREATE INDEX IF NOT EXISTS approvals_hash_idx ON approvals (hash, created_at DESC);
+CREATE INDEX IF NOT EXISTS approvals_status_idx ON approvals (status, expires_at);
+
+CREATE OR REPLACE FUNCTION approvals_notify_decided() RETURNS trigger AS $$
+BEGIN
+  IF OLD.status = 'pending' AND NEW.status <> 'pending'
+     AND NEW.waiting_agentrun_id IS NOT NULL AND NEW.waiting_tool_call_id IS NOT NULL THEN
+    PERFORM pg_notify(
+      '${APPROVALS_DECIDED_CHANNEL}',
+      NEW.waiting_agentrun_id::text || ':' || NEW.waiting_tool_call_id
+    );
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS approvals_notify_decided_trg ON approvals;
+CREATE TRIGGER approvals_notify_decided_trg
+  AFTER UPDATE OF status ON approvals
+  FOR EACH ROW EXECUTE FUNCTION approvals_notify_decided();
 `;
 
 /**

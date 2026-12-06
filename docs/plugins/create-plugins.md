@@ -141,6 +141,7 @@ A plugin that has a `start` but no `stop` can't be restarted in-process, so a co
 - **`ctx.events.emit({ topic, prompt, payload, idempotencyKey, … })`** writes an event to the bus. Always pass a stable `idempotencyKey` derived from the source (e.g. `telegram:<update_id>`). If you use the returned `settled` promise, attach a `.catch` to it.
 - **`ctx.logger`** is a scoped structured logger. Put every key identifier into the message text itself.
 - **`ctx.chat`**, **`ctx.prompt`**, **`ctx.mail`** / **`ctx.calendar`** / **`ctx.storage`**, **`ctx.mcp`**, **`ctx.workspace`** and **`ctx.inference`** are the host services. See the JSDoc in `shared/src/Plugin.ts`.
+- **`ctx.approvals`** connects a chat plugin to the approval gate: `registerChannel(channelId, { send, markResolved })` shows requests on its channel (with buttons, if it has any) and marks them settled, `decide(...)` records a button click, `redirectChannel(channelId)` sends requests elsewhere for channels that can't take decisions (voice). Pass `replyToMessageRef` and `chatSender` on chat events so replies to a request decide it. See [approvals.md](../approvals.md).
 - **`ctx.web.registerTrustedProxy(...)`** makes the plugin a trusted reverse proxy of the core webserver; see [proxy-plugins.md](proxy-plugins.md).
 - **`ctx.familiarVersion`** is the version of the running familiar host.
 - **`ctx.scratch`** gives access to an event's scratch folder (`/scratch/<event-id>/` in the containers):
@@ -167,7 +168,7 @@ A plugin that has a `start` but no `stop` can't be restarted in-process, so a co
 
 The full guide to designing and implementing agent tools (naming, groups, levels, schema, description, results, errors, tests) is [agent-tools.md](../agent-tools.md). In short: a `PluginTool` has `name` (bare, without prefix), `description` (what the model sees), `inputSchema` (raw JSON Schema), `execute(args, callCtx)`, and optionally `groups` and `level`.
 
-- **`level`** is `default` (anyone), `approval` (external mutations such as sending mail) or `privileged` (trusted-input runs only). It's enforced container-side.
+- **`level`** is `default` (anyone), `approval` (external mutations such as sending mail; every call waits for the user's decision and is then executed by the host, see [approvals.md](../approvals.md)) or `privileged` (trusted-input runs only).
 - **`groups`** opts the tool into curated sets. Use `core` only for genuinely ambient capabilities. The plugin id is already an auto-group; don't list it.
 - **Results go straight back to the model.** For large or JSON-lines output, use `runJsonTool` & co. from `shared/src/ToolRunner.ts` with `callCtx.toolRunContext`, so oversized results spill to scratch.
 - **Register tools unconditionally.** If the feature is off, fail at call time with an error that names the config switch. Don't hide tools behind config flags.

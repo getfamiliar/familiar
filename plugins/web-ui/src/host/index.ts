@@ -13,6 +13,9 @@ import { type AuthPageSource, buildWebUi, type UiAssetHandler } from "./WebUiCon
 /** Route of the avatar editor (a page of the web UI itself). */
 const SETTINGS_AVATAR_ROUTE = "/settings/avatar";
 
+/** Route of the open approval requests (a page of the web UI itself). */
+const APPROVALS_ROUTE = "/approvals";
+
 /** Page / asset handler of the running plugin; set by `start`, reset by `stop`. */
 let assets: UiAssetHandler | null = null;
 /** Login-page renderer of the running plugin; set by `start`, reset by `stop`. */
@@ -66,6 +69,7 @@ export default definePlugin({
         webMenu: () => ({
             weight: 1000,
             items: [
+                { icon: "shield-check", label: "Approvals", route: APPROVALS_ROUTE },
                 {
                     icon: "settings",
                     label: "Settings",
@@ -86,6 +90,7 @@ export default definePlugin({
                     ctx.config.set(ASSISTANT_AVATAR_CONFIG_KEY, avatar),
                 listMenuItems: () => ctx.web.listMenuItems(),
                 listPages: () => ctx.web.listPages(),
+                approvals: ctx.approvals,
             });
         },
     },

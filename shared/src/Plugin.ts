@@ -1,6 +1,7 @@
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { CommandDef } from "citty";
 import type { AgentRunRow } from "./AgentRun.js";
+import type { ApprovalsApi } from "./Approval.js";
 import type { AvatarConfig } from "./AssistantAvatar.js";
 import type { BannerRow } from "./BannerBus.js";
 import type { CalendarApi } from "./Calendar.js";
@@ -548,6 +549,15 @@ export interface HostContext {
      * follows (see {@link WebApi}).
      */
     readonly web: WebApi;
+    /**
+     * The approval gate (see `docs/approvals.md`). A chat plugin registers
+     * an `ApprovalChannel` for its channel id so approval requests reach
+     * the user with buttons, and reports button clicks through `decide`.
+     * Text answers (replies, `/approve <id> allow|deny`, the next message
+     * of a chat waiting for an approval) need no plugin code: the host
+     * intercepts them in `ctx.events.emit`.
+     */
+    readonly approvals: ApprovalsApi;
     /**
      * Encrypted secret store (see `docs/secrets.md`). Restricted to the
      * name patterns the plugin declares in its manifest

@@ -1,4 +1,10 @@
 import type { EmittedEventDescriptor } from "@getfamiliar/shared";
+import {
+    APPROVAL_ANSWER_TOPIC,
+    APPROVAL_NOTICE_TOPIC,
+    APPROVAL_REQUEST_TOPIC,
+    APPROVAL_SUMMARY_TOPIC,
+} from "../approvals/ApprovalService.js";
 import { CHAT_COMPACTION_TOPIC } from "../chat/ChatCompactor.js";
 import {
     WORKSPACE_APPLY_NOTE_TOPIC,
@@ -29,5 +35,29 @@ export const CORE_EMITTED_EVENTS: readonly EmittedEventDescriptor[] = [
         isExactTopic: true,
         description:
             "After a daemon start: one new workspace update note needs applying (one event per note).",
+    },
+    {
+        topic: APPROVAL_SUMMARY_TOPIC,
+        isExactTopic: true,
+        description:
+            "A tool call waits for the user's approval; summarize it in two or three sentences for the request.",
+    },
+    {
+        topic: APPROVAL_REQUEST_TOPIC,
+        isExactTopic: true,
+        description:
+            "Record only (no run): an approval request shown to the user, kept in the chat history.",
+    },
+    {
+        topic: APPROVAL_ANSWER_TOPIC,
+        isExactTopic: true,
+        description:
+            "Record only (no run): the user's chat answer to an approval request, kept in the chat history.",
+    },
+    {
+        topic: APPROVAL_NOTICE_TOPIC,
+        isExactTopic: true,
+        description:
+            "Record only (no run): a host notice about an approval answer (stale request, usage).",
     },
 ];

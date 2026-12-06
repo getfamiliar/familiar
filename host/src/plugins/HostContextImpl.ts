@@ -3,6 +3,11 @@ import path from "node:path";
 import {
     AgentRunBus,
     type AgentRunUnsubscribe,
+    type ApprovalChannel,
+    type ApprovalDecisionRequest,
+    type ApprovalDecisionResult,
+    type ApprovalsApi,
+    type ApprovalView,
     ASSISTANT_AVATAR_CONFIG_KEY,
     ASSISTANT_NAME_CONFIG_KEY,
     type AvatarConfig,
@@ -56,6 +61,8 @@ import {
     type WorkspaceFileFilter,
     type WorkspaceWatcherApi,
 } from "@getfamiliar/shared";
+import type { ApprovalChannelRegistry } from "../approvals/ApprovalChannelRegistry.js";
+import type { ApprovalService } from "../approvals/ApprovalService.js";
 import { inspectPidFile } from "../commands/pidfile.js";
 import type { MailStyleStore } from "../mail/MailStyleStore.js";
 import type { PluginMcpService } from "../mcp/PluginMcpService.js";
@@ -163,6 +170,10 @@ export interface HostContextImplDeps {
      * tools and the `familiar storage` CLI.
      */
     storage: StorageApi;
+    /** Shared approval gate backing `ctx.approvals` and the chat-answer interception in `emit`. */
+    approvals: ApprovalService;
+    /** Shared registry backing `ctx.approvals.registerChannel` / `redirectChannel`. */
+    approvalChannels: ApprovalChannelRegistry;
     /**
      * Shared secret broker backing `ctx.secrets`. The context scopes it to
      * {@link secretPatterns} under the plugin id as actor.
@@ -261,6 +272,18 @@ export class HostContextImpl implements HostContext {
             const conn = await this.deps.ensureConnection();
             return new EventBus(conn).hasIdempotencyKey(idempotencyKey);
         },
+    };
+
+    readonly approvals: ApprovalsApi = {
+        registerChannel: (channelId: string, channel: ApprovalChannel): void => {
+            this.deps.approvalChannels.register(this.deps.pluginId, channelId, channel);
+        },
+        redirectChannel: (channelId: string): void => {
+            this.deps.approvalChannels.redirect(this.deps.pluginId, channelId);
+        },
+        decide: (request: ApprovalDecisionRequest): Promise<ApprovalDecisionResult> =>
+            this.deps.approvals.decide(request, this.deps.pluginId),
+        listPending: (): Promise<readonly ApprovalView[]> => this.deps.approvals.listPending(),
     };
 
     readonly prompt = {
@@ -609,6 +632,19 @@ export class HostContextImpl implements HostContext {
      * teardown is anchored on `settled` resolving or rejecting.
      */
     private async emitAndAwait(event: NewEvent, options?: EmitOptions): Promise<EmitHandle> {
+        if (event.isChat === true && isUsableChannelId(event.preferredChatChannelId)) {
+            // An answer to an approval request is taken here, before it
+            // becomes a chat event the agent would see.
+            const answered = await this.deps.approvals.interceptChatMessage({
+                channelId: event.preferredChatChannelId,
+                text: event.userChatMessage ?? event.prompt,
+                replyToMessageRef: event.replyToMessageRef,
+                sender: event.chatSender,
+            });
+            if (answered !== null) {
+                return answered;
+            }
+        }
         const conn = await this.deps.ensureConnection();
         const bus = new EventBus(conn);
 

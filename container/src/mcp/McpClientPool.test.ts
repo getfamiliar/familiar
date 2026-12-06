@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { gateMcpTool, type McpToolGating } from "./McpClientPool.js";
+import { gateMcpTool, type McpToolGating } from "@getfamiliar/shared";
 
 /**
  * Per-MCP tool gating: allowlist → denylist → approval → privileged,

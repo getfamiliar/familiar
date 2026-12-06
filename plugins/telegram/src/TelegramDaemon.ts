@@ -8,8 +8,10 @@ import {
     type HostContext,
     SecretNotFoundError,
 } from "@getfamiliar/shared";
-import { Bot, type Context, GrammyError, HttpError } from "grammy";
+import { Bot, type Context, GrammyError, HttpError, type InlineKeyboard } from "grammy";
+import type { Message } from "grammy/types";
 import telegramifyMarkdown from "telegramify-markdown";
+import { registerTelegramApprovals } from "./TelegramApprovals.js";
 
 /** Topic of the event emitted per incoming Telegram message. */
 export const TELEGRAM_TOPIC = "chat:telegram";
@@ -167,6 +169,12 @@ export async function startTelegramDaemon(ctx: HostContext): Promise<void> {
                   typing: createTypingTracker(bot, authorizedUserId, (msg) => ctx.logger.info(msg)),
               }
             : undefined;
+
+    if (authorizedUserId !== null) {
+        registerTelegramApprovals(ctx, bot, authorizedUserId, TELEGRAM_CHANNEL, (gctx) =>
+            isChatAllowed(gctx, authorizedUserId),
+        );
+    }
 
     bot.on("message:text", async (gctx) => {
         if (!(await isChatAllowed(gctx, authorizedUserId)) || em === undefined) {
@@ -387,7 +395,8 @@ function repairDoubleEscapedSpecials(text: string): string {
  * @param chatId Target Telegram chat id.
  * @param text The original Markdown text to deliver.
  * @param log Sink for the plain-text-fallback warning.
- * @returns Resolves once the message (or its plain-text fallback) is sent.
+ * @param replyMarkup Optional inline keyboard sent with the message.
+ * @returns The sent message (or its plain-text fallback).
  * @throws Re-throws any non-parse send error from the Telegram API.
  */
 export async function sendWithMarkdownFallback(
@@ -395,17 +404,51 @@ export async function sendWithMarkdownFallback(
     chatId: number,
     text: string,
     log: (message: string) => void,
-): Promise<void> {
+    replyMarkup?: InlineKeyboard,
+): Promise<Message.TextMessage> {
+    const markup = replyMarkup === undefined ? {} : { reply_markup: replyMarkup };
     try {
-        await bot.api.sendMessage(chatId, renderTelegramMarkdownV2(text), {
+        return await bot.api.sendMessage(chatId, renderTelegramMarkdownV2(text), {
             parse_mode: "MarkdownV2",
+            ...markup,
         });
     } catch (err) {
         if (!isMarkdownParseError(err)) {
             throw err;
         }
         log(`telegram MarkdownV2 parse failed; resending as plain text: ${formatError(err)}`);
-        await bot.api.sendMessage(chatId, text);
+        return bot.api.sendMessage(chatId, text, markup);
+    }
+}
+
+/**
+ * Replace the text of a sent message (and drop its inline keyboard),
+ * MarkdownV2 first, plain text when Telegram rejects the entities.
+ *
+ * @param bot The grammy bot.
+ * @param chatId Chat of the message.
+ * @param messageId The message to edit.
+ * @param text New Markdown text.
+ * @param log Sink for the plain-text-fallback warning.
+ * @throws Re-throws any non-parse error from the Telegram API.
+ */
+export async function editWithMarkdownFallback(
+    bot: Bot,
+    chatId: number,
+    messageId: number,
+    text: string,
+    log: (message: string) => void,
+): Promise<void> {
+    try {
+        await bot.api.editMessageText(chatId, messageId, renderTelegramMarkdownV2(text), {
+            parse_mode: "MarkdownV2",
+        });
+    } catch (err) {
+        if (!isMarkdownParseError(err)) {
+            throw err;
+        }
+        log(`telegram MarkdownV2 parse failed; editing as plain text: ${formatError(err)}`);
+        await bot.api.editMessageText(chatId, messageId, text);
     }
 }
 
@@ -542,6 +585,13 @@ async function emitChatEvent(
             preferredChatChannelId: TELEGRAM_CHANNEL,
             idempotencyKey: `telegram:${updateId}`,
             prompt: text,
+            // A reply to an approval request decides it (the host
+            // intercepts the message before it becomes an event).
+            replyToMessageRef:
+                message.reply_to_message === undefined
+                    ? undefined
+                    : `${message.chat.id}:${message.reply_to_message.message_id}`,
+            chatSender: `telegram:${from.id}`,
             // Reaches here only after isChatAllowed has cleared the
             // sender against the operator allowlist, so the resulting
             // agentrun tree may use privileged-only system tools.
@@ -671,7 +721,7 @@ function pickBreakpoint(slice: string): number {
  * Surfaces grammy's structured error metadata (description, status)
  * when available so log lines are actionable.
  */
-function formatError(err: unknown): string {
+export function formatError(err: unknown): string {
     if (err instanceof GrammyError) {
         return `GrammyError ${err.error_code}: ${err.description}`;
     }

@@ -7,6 +7,19 @@ export type {
 } from "./AgentRun.js";
 export { AgentRunBus, type AgentRunUnsubscribe } from "./AgentRunBus.js";
 export {
+    APPROVAL_STATUSES,
+    APPROVALS_DECIDED_CHANNEL,
+    type ApprovalChannel,
+    type ApprovalDecision,
+    type ApprovalDecisionRequest,
+    type ApprovalDecisionResult,
+    type ApprovalOriginType,
+    type ApprovalParameter,
+    type ApprovalStatus,
+    type ApprovalsApi,
+    type ApprovalView,
+} from "./Approval.js";
+export {
     ASSISTANT_AVATAR_CONFIG_KEY,
     AVATAR_OPTION_VALUES,
     type AvatarConfig,
@@ -150,6 +163,7 @@ export {
     mailStyleTemplatePath,
     signatureToPlainText,
 } from "./MailStyleTemplate.js";
+export { gateMcpTool, type McpToolGating } from "./McpToolGating.js";
 export {
     type ModelMetaData,
     ModelNotSupported,

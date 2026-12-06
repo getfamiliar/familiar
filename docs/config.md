@@ -15,6 +15,7 @@ The file is a YAML mapping of top-level groups:
 | `storage` | platform | Cloud-storage mounts and policy (managed with `familiar storage …`). |
 | `python` | platform | `python.packages` baked into the agent image. |
 | `webserver` | platform | The user-facing web UI: `enabled`, `port`, `host`, `auth` (see [Webserver](#webserver)). |
+| `approval` | platform | The approval gate for `approval`-level tools: `ttl` (default `6h`), `maxPending` (default 20), `summaryValueChars` (default 2000). See [`docs/approvals.md`](approvals.md). |
 | `secrets` | platform | The encrypted secret store: `unlock` (`auto` \| `reboot` \| `none`, default `auto`), `provider` (default `builtin`), `accessLogRetentionDays` (default 90). See [`docs/secrets.md`](secrets.md). |
 | `<plugin-id>` | plugin | One group per plugin, named exactly like the plugin id (`telegram`, `ms365`, `memory`, `tesla`, …). |
 

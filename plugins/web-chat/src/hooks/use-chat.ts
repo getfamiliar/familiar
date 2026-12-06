@@ -1,5 +1,6 @@
 import * as React from "react";
 import type {
+    ChatApprovalDto,
     ChatFileDto,
     ChatHandlersDto,
     ChatHistoryDto,
@@ -26,8 +27,19 @@ export interface ChatState {
     readonly hasMore: boolean;
     /** Whether the live connection is up. */
     readonly isConnected: boolean;
-    /** Whether a turn of this chat is running. */
+    /**
+     * Whether a turn of this chat is running and no approval request is
+     * open (while one is open, the next message is its answer).
+     */
     readonly isBusy: boolean;
+    /** Open approval requests on this chat, oldest first. */
+    readonly approvals: readonly ChatApprovalDto[];
+    /**
+     * Allow or deny an approval request.
+     *
+     * @returns Whether the decision was recorded.
+     */
+    decideApproval(id: string, decision: "allow" | "deny", feedback?: string): Promise<boolean>;
     /** Last error to show (send refused, network), or null. */
     readonly error: string | null;
     /** Handler slash paths and builtins for autocompletion. */
@@ -120,6 +132,9 @@ export function useChat(apiBase: string): ChatState {
     const [error, setError] = React.useState<string | null>(null);
     const [clearedThrough, setClearedThrough] = React.useState<string | null>(null);
     const [commands, setCommands] = React.useState<ChatHandlersDto>({ handlers: [], builtins: [] });
+    const [approvals, setApprovals] = React.useState<ReadonlyMap<string, ChatApprovalDto>>(
+        new Map(),
+    );
 
     /** Fetch the newest page; only the initial load decides `hasMore`. */
     const loadLatest = React.useCallback(
@@ -161,6 +176,7 @@ export function useChat(apiBase: string): ChatState {
         const onEvent = (raw: MessageEvent<string>) => {
             const event = JSON.parse(raw.data) as ChatServerEvent;
             if (event.type === "snapshot") {
+                setApprovals(new Map(event.approvals.map((approval) => [approval.id, approval])));
                 setTurns((current) => {
                     const next = new Map(current);
                     // The snapshot holds every running turn of the hub: a turn
@@ -178,6 +194,16 @@ export function useChat(apiBase: string): ChatState {
                     }
                     return next;
                 });
+            } else if (event.type === "approval") {
+                setApprovals((current) => {
+                    const next = new Map(current);
+                    if (event.approval.status === "pending") {
+                        next.set(event.approval.id, event.approval);
+                    } else {
+                        next.delete(event.approval.id);
+                    }
+                    return next;
+                });
             } else if (event.type === "turn") {
                 setTurns((current) => new Map(current).set(event.turn.eventId, event.turn));
             } else if (event.type === "files") {
@@ -186,7 +212,7 @@ export function useChat(apiBase: string): ChatState {
                 setMessages((current) => mergeMessages(current, [event.message]));
             }
         };
-        for (const type of ["snapshot", "turn", "message", "files"]) {
+        for (const type of ["snapshot", "turn", "message", "files", "approval"]) {
             source.addEventListener(type, onEvent as EventListener);
         }
         return () => source.close();
@@ -207,9 +233,42 @@ export function useChat(apiBase: string): ChatState {
         () => sorted.filter((message) => message.role === "user").map((message) => message.text),
         [sorted],
     );
+    const openApprovals = React.useMemo(
+        () =>
+            [...approvals.values()].sort((a, b) =>
+                a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0,
+            ),
+        [approvals],
+    );
     const isBusy = React.useMemo(
-        () => [...turns.values()].some((turn) => turn.state === "running"),
-        [turns],
+        () =>
+            openApprovals.length === 0 &&
+            [...turns.values()].some((turn) => turn.state === "running"),
+        [turns, openApprovals],
+    );
+
+    const decideApproval = React.useCallback(
+        async (id: string, decision: "allow" | "deny", feedback?: string): Promise<boolean> => {
+            try {
+                const { status, body } = await fetchJson<{ message?: string; error?: string }>(
+                    `${apiBase}/approvals/${encodeURIComponent(id)}`,
+                    {
+                        method: "POST",
+                        headers: { "content-type": "application/json" },
+                        body: JSON.stringify({ decision, feedback }),
+                    },
+                );
+                if (status >= 400) {
+                    setError(body.error ?? body.message ?? `Decision failed (HTTP ${status})`);
+                    return false;
+                }
+                return true;
+            } catch (err) {
+                setError(`Decision failed: ${err instanceof Error ? err.message : String(err)}`);
+                return false;
+            }
+        },
+        [apiBase],
     );
 
     const send = React.useCallback(
@@ -295,6 +354,8 @@ export function useChat(apiBase: string): ChatState {
         hasMore: hasMore && clearedThrough === null,
         isConnected,
         isBusy,
+        approvals: openApprovals,
+        decideApproval,
         error,
         commands,
         inputHistory,

@@ -1,6 +1,7 @@
 import { avatarToDataUrl } from "@getfamiliar/avatar";
 import { useEffect } from "react";
 import { AppSidebar } from "@/components/app-sidebar";
+import { APPROVALS_ROUTE, ApprovalsPage } from "@/components/approvals-page";
 import { findPluginPage, PluginPage } from "@/components/plugin-page";
 import { AVATAR_SETTINGS_ROUTE, AvatarSettings } from "@/components/settings/avatar-settings";
 import {
@@ -20,7 +21,7 @@ import { findActiveMenuPath } from "@/lib/menu";
 /**
  * Root of the web UI: the collapsible-to-icons sidebar (shadcn block
  * `sidebar-07`) with the plugins' menu; the content area shows the
- * web UI's own settings pages or the plugin page owning the current route
+ * web UI's own pages (approvals, settings) or the plugin page owning the current route
  * (placeholder content otherwise). The breadcrumb starts at the
  * assistant's name and names the menu entry of the current page; the
  * document title is the assistant's name, the favicon its avatar.
@@ -32,7 +33,11 @@ export default function App() {
     const pathname = window.location.pathname;
     const active = shell === null ? null : findActiveMenuPath(shell.menu, pathname);
     const isAvatarSettings = pathname === AVATAR_SETTINGS_ROUTE;
-    const page = shell === null || isAvatarSettings ? null : findPluginPage(shell.pages, pathname);
+    const isApprovals = pathname === APPROVALS_ROUTE;
+    const page =
+        shell === null || isAvatarSettings || isApprovals
+            ? null
+            : findPluginPage(shell.pages, pathname);
     const assistantName = shell?.assistant.name ?? null;
     const avatar = shell?.assistant.avatar ?? null;
     useEffect(() => {
@@ -92,7 +97,9 @@ export default function App() {
                             </Breadcrumb>
                         </div>
                     </header>
-                    {shell !== null && isAvatarSettings ? (
+                    {shell !== null && isApprovals ? (
+                        <ApprovalsPage />
+                    ) : shell !== null && isAvatarSettings ? (
                         <AvatarSettings
                             savedAvatar={shell.assistant.avatar}
                             onSaved={setAssistantAvatar}

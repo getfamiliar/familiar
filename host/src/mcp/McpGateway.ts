@@ -7,6 +7,7 @@ import { DockerMcpRegistryFactory } from "./factories/DockerMcpRegistryFactory.j
 import { ExternalFactory } from "./factories/ExternalFactory.js";
 import { NpmFactory } from "./factories/NpmFactory.js";
 import { PypiFactory } from "./factories/PypiFactory.js";
+import { guardMcpRequest } from "./McpApprovalGuard.js";
 import type { McpEntry, McpSource } from "./McpEntry.js";
 import type { McpDiff, McpRegistry } from "./McpRegistry.js";
 import { resolveMcpSecrets } from "./McpSecrets.js";
@@ -304,7 +305,21 @@ export class McpGateway implements BastionModule {
             replyError(res, 404, `unknown mcp "${id}"`);
             return;
         }
-        await transport.handle(req, res, tail);
+        const entry = this.config.registry.get(id);
+        if (entry === undefined) {
+            await transport.handle(req, res, tail);
+            return;
+        }
+        const guarded = await guardMcpRequest(req, entry);
+        if (guarded.kind === "refuse") {
+            this.config.log.warn(
+                `mcp-gateway refused a direct tools/call on mcp "${id}": the tool needs approval and runs only through the approval gate`,
+            );
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(guarded.body);
+            return;
+        }
+        await transport.handle(guarded.request, res, tail);
     }
 
     /**

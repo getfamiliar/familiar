@@ -92,12 +92,12 @@ Every tool is always reachable: the agent can find any tool with `tool_list` / `
 
 ## Security level
 
-`level` (`shared/src/ToolLevel.ts`) decides who may run the tool. The container's tool wrapper (`ToolsFactory`) enforces it for every call, including `tool_call`, and throws `PrivilegeDenied` with a self-contained message.
+`level` (`shared/src/ToolLevel.ts`) decides who may run the tool. The container's tool wrapper (`ToolsFactory`) enforces it for every call, including `tool_call`: a `privileged` tool in a non-privileged run throws `PrivilegeDenied` with a self-contained message; an `approval` tool never runs in the container but goes to the host's approval gate ([approvals.md](approvals.md)), which asks the user and executes the tool itself once allowed.
 
 | Level | Use for | Effect today |
 | --- | --- | --- |
 | `default` | Reads and low-risk actions | Always runs. |
-| `approval` | External mutations with consequences: sending mail, sharing files, writes to third-party systems | Refused in non-privileged runs until the approval gate exists. |
+| `approval` | External mutations with consequences: sending mail, sharing files, writes to third-party systems | Every call waits for the user's decision (in every run, privileged or not); the host executes exactly the approved arguments. The model gets the real result or a denial with the user's feedback. |
 | `privileged` | Changing Familiar itself (config, MCPs), handing out access (`web_login_link`), anything a prompt-injected mail must never trigger | Only in privileged runs, i.e. runs that descend from trusted user input (cli-chat, an allowlisted chat sender). |
 
 Ask yourself: "Could a hostile incoming mail or web page talk the agent into calling this?" If the answer is yes and the consequence matters, the tool is not `default`. The tool stays visible in `tool_list` regardless (the listing shows the level), so the agent can explain the refusal.

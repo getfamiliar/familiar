@@ -60,6 +60,7 @@ async function start(ctx: HostContext): Promise<void> {
     const started = new ChatHub({
         chat: ctx.chat,
         events: ctx.events,
+        approvals: ctx.approvals,
         handlers: new HandlerCatalog(ctx.workspaceDir, writablePaths),
         scratch: ctx.scratch,
         apiBase: `${webPluginBasePath("web-chat")}/api`,

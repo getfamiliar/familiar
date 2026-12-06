@@ -263,6 +263,20 @@ export interface NewEvent {
      * EventFile} for the two payload shapes.
      */
     readonly files?: readonly EventFile[];
+    /**
+     * For chat events: the channel-specific reference of the message the
+     * user replied to (e.g. Telegram `<chatId>:<messageId>`), in the same
+     * form the channel's `ApprovalChannel.send` returns. Lets the host
+     * recognize a reply to an approval request as the decision. Not
+     * persisted.
+     */
+    readonly replyToMessageRef?: string;
+    /**
+     * For chat events: the authenticated sender (e.g. `telegram:12345`,
+     * `web:alice`). Recorded as the decider when the message answers an
+     * approval request. Not persisted.
+     */
+    readonly chatSender?: string;
 }
 
 /** Patch shape for {@link EventBus.update}. */

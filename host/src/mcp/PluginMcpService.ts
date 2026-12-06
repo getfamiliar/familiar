@@ -2,6 +2,7 @@ import { BASTION_TOKEN_HEADER, type Logger, type McpInfo } from "@getfamiliar/sh
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { McpEntry } from "./McpEntry.js";
+import { MCP_HOST_CALLER_HEADER, MCP_HOST_CALLER_SECRET } from "./McpHostCaller.js";
 import type { McpRegistry } from "./McpRegistry.js";
 
 /** Constructor dependencies for {@link PluginMcpService}. */
@@ -191,8 +192,10 @@ export class PluginMcpService {
             { name: "@getfamiliar/host", version: "0.1.0" },
             { capabilities: {} },
         );
-        const headers: Record<string, string> =
-            this.bastionToken === null ? {} : { [BASTION_TOKEN_HEADER]: this.bastionToken };
+        const headers: Record<string, string> = {
+            [MCP_HOST_CALLER_HEADER]: MCP_HOST_CALLER_SECRET,
+            ...(this.bastionToken === null ? {} : { [BASTION_TOKEN_HEADER]: this.bastionToken }),
+        };
         await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers } }));
         return client;
     }

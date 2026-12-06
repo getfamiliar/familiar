@@ -33,6 +33,13 @@ function shellWith(menu: WebMenuEntry[]): ShellSource {
         },
         listMenuItems: () => menu,
         listPages: () => [],
+        approvals: {
+            listPending: async () => [],
+            decide: async (request) => ({
+                isRecorded: request.id === "abc123",
+                message: request.id === "abc123" ? "Allowed." : "Unknown approval.",
+            }),
+        },
     };
 }
 
@@ -137,5 +144,29 @@ describe("buildWebUiController", () => {
         assert.match(body.error, /topType must be one of/);
         assert.match(body.error, /unknown option glasses/);
         assert.deepEqual(saved, []);
+    });
+
+    it("decides approvals as the signed-in user and refuses bad decisions", async () => {
+        const ok = await mounted().request("/api/approvals/abc123", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ decision: "allow" }),
+        });
+        assert.equal(ok.status, 200);
+        assert.deepEqual(await ok.json(), { isRecorded: true, message: "Allowed." });
+        const stale = await mounted().request("/api/approvals/zzz999", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ decision: "deny", feedback: "later" }),
+        });
+        assert.equal(stale.status, 409);
+        const bad = await mounted().request("/api/approvals/abc123", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ decision: "maybe" }),
+        });
+        assert.equal(bad.status, 400);
+        const list = await mounted().request("/api/approvals");
+        assert.deepEqual(await list.json(), { approvals: [] });
     });
 });

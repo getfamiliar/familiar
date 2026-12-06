@@ -108,9 +108,10 @@ const CONTAINER_TOOL_GROUPS: Readonly<Record<string, readonly string[]>> = {
  * block their legitimate non-privileged scratch writes), and `bash`
  * keeps its OS-confined `unpriv` downgrade. Most other non-`default`
  * tools live on the plugin side (`mail_send_*`, `event_replay`,
- * `mailstyle_update`).
+ * `mailstyle_update`). Built-ins can't be `approval`: approved calls are
+ * executed by the host, which can't run container code.
  */
-const CONTAINER_TOOL_LEVELS: Readonly<Record<string, ToolLevel>> = {
+const CONTAINER_TOOL_LEVELS: Readonly<Record<string, Exclude<ToolLevel, "approval">>> = {
     banner_create: "privileged",
 };
 
@@ -266,7 +267,29 @@ export interface ToolsFactoryContext {
     readonly toolDefinitionsContextFraction?: number;
     /** How many recent non-error runs the heuristic scans; see default. */
     readonly toolHeuristicRunWindow?: number;
+    /**
+     * Route for `approval`-level tools: the host's approval gate, which
+     * asks the user, parks the run until the decision and executes the
+     * tool itself. Absent (tests, catalog paths) ⇒ approval tools refuse.
+     */
+    readonly approvalGate?: ApprovalGate;
 }
+
+/**
+ * Runs one call of an `approval`-level tool through the host's approval
+ * gate and resolves with the tool's result once the user allowed it.
+ *
+ * @param toolKey Agent-facing tool key.
+ * @param args The model's arguments.
+ * @param toolCallId The model's tool-call id (from the AI SDK options), if any.
+ * @returns The tool's result.
+ * @throws ToolError when the call was denied, expired or failed.
+ */
+export type ApprovalGate = (
+    toolKey: string,
+    args: unknown,
+    toolCallId: string | undefined,
+) => Promise<unknown>;
 
 /**
  * Builds the tool set the {@link import("../agent-runner/AgentRunner").AgentRunner}
@@ -442,7 +465,15 @@ export class ToolsFactory {
         const wrappedTools: ToolSet = {};
         for (const [name, t] of Object.entries(allTools)) {
             const level = levelsByKey.get(name) ?? DEFAULT_TOOL_LEVEL;
-            wrappedTools[name] = wrapTool(name, t, maxDescriptionChars, record, level, privileged);
+            wrappedTools[name] = wrapTool(
+                name,
+                t,
+                maxDescriptionChars,
+                record,
+                level,
+                privileged,
+                context.approvalGate,
+            );
         }
 
         // The guaranteed set: the handler's `tools:` (empty ⇒ implicit
@@ -692,6 +723,7 @@ function wrapTool(
     record: (toolName: string, successful: boolean) => void,
     level: ToolLevel,
     privileged: boolean,
+    approvalGate: ApprovalGate | undefined,
 ): Tool {
     const description = clampDescription(toolDescriptionText(original), maxDescriptionChars);
     const originalExecute = original.execute as
@@ -700,21 +732,32 @@ function wrapTool(
     if (typeof originalExecute !== "function") {
         return { ...original, description } as Tool;
     }
-    // A privileged (or, until the approval gate exists, approval-level)
-    // tool refuses in a non-privileged run. The guard short-circuits
-    // before execute — the tool never ran, so the refusal is not
-    // recorded to `tool_calls`. The tool stays visible in the toolset /
-    // `tool_list`; only the invocation errors.
-    const guarded = !privileged && (level === "privileged" || level === "approval");
+    // A privileged tool refuses in a non-privileged run. The guard
+    // short-circuits before execute — the tool never ran, so the refusal
+    // is not recorded to `tool_calls`. The tool stays visible in the
+    // toolset / `tool_list`; only the invocation errors.
+    const guarded = !privileged && level === "privileged";
+    // An approval tool never runs here: the host's approval gate asks the
+    // user and executes it itself, with exactly the approved arguments.
+    const isApprovalTool = level === "approval";
     return {
         ...original,
         description,
         execute: async (args: unknown, options: unknown) => {
             if (guarded) {
-                throw new ToolError("PrivilegeDenied", toolLevelRefusal(name, level));
+                throw new ToolError("PrivilegeDenied", toolLevelRefusal(name));
+            }
+            if (isApprovalTool && approvalGate === undefined) {
+                throw new ToolError(
+                    "ApprovalUnavailable",
+                    `Tool "${name}" needs the user's approval, but the approval gate is not available here; the call was refused.`,
+                );
             }
             try {
-                const result = await originalExecute(args, options);
+                const result =
+                    isApprovalTool && approvalGate !== undefined
+                        ? await approvalGate(name, args, toolCallIdOf(options))
+                        : await originalExecute(args, options);
                 record(name, true);
                 return result;
             } catch (err) {
@@ -757,20 +800,24 @@ function buildLevelsByKey(
 }
 
 /**
- * The self-contained refusal message for a non-`default` tool invoked
- * by a non-privileged run. Wording differs by level: `privileged` is a
- * hard trust boundary; `approval` is an interim restriction until the
- * approval gate lands.
+ * The AI SDK's tool-call id from a tool's `execute` options, when present.
+ *
+ * @param options The second `execute` argument.
+ * @returns The id, or `undefined`.
  */
-function toolLevelRefusal(name: string, level: ToolLevel): string {
-    if (level === "approval") {
-        return (
-            `Tool "${name}" requires user approval before running. The approval gate ` +
-            "isn't available yet, so for now it only runs in a privileged agentrun " +
-            "(one descending from trusted user input, e.g. the cli-chat REPL or an " +
-            "allowlisted Telegram sender). This run is non-privileged, so the call was refused."
-        );
+function toolCallIdOf(options: unknown): string | undefined {
+    if (options === null || typeof options !== "object") {
+        return undefined;
     }
+    const id = (options as { toolCallId?: unknown }).toolCallId;
+    return typeof id === "string" && id.length > 0 ? id : undefined;
+}
+
+/**
+ * The self-contained refusal message for a privileged tool invoked by a
+ * non-privileged run.
+ */
+function toolLevelRefusal(name: string): string {
     return (
         `Tool "${name}" is privileged: it only runs in a privileged agentrun (one ` +
         "descending from trusted user input, e.g. the cli-chat REPL or an allowlisted " +

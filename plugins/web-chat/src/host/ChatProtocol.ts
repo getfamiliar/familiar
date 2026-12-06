@@ -107,10 +107,41 @@ export interface ChatHandlersDto {
 /** Answer of `POST /api/messages`. */
 export type ChatSendResultDto = { readonly eventId: string } | { readonly error: string };
 
+/** An approval request shown in the web chat (a tool call waiting for the user). */
+export interface ChatApprovalDto {
+    readonly id: string;
+    /** `pending`, or the final status once decided / expired / superseded. */
+    readonly status: string;
+    readonly tool: string;
+    /** Model-written summary, or null. */
+    readonly summary: string | null;
+    /** Every tool parameter with its full value. */
+    readonly parameters: readonly { readonly name: string; readonly value: string }[];
+    readonly originType: "chat" | "handler";
+    readonly originTopic: string;
+    /** ISO timestamps. */
+    readonly createdAt: string;
+    readonly expiresAt: string;
+    readonly decidedBy: string | null;
+    readonly feedback: string | null;
+}
+
+/** Body of `POST /api/approvals/:id`. */
+export interface ChatApprovalDecisionDto {
+    readonly decision: "allow" | "deny";
+    readonly feedback?: string;
+}
+
 /** Server-sent events of `GET /api/events`. */
 export type ChatServerEvent =
-    /** First event of a stream: the turns in flight. */
-    | { readonly type: "snapshot"; readonly turns: readonly ChatTurnDto[] }
+    /** First event of a stream: the turns in flight and the open approval requests. */
+    | {
+          readonly type: "snapshot";
+          readonly turns: readonly ChatTurnDto[];
+          readonly approvals: readonly ChatApprovalDto[];
+      }
+    /** An approval request was shown or settled (full state). */
+    | { readonly type: "approval"; readonly approval: ChatApprovalDto }
     /** A message was stored on the web channel (both roles). */
     | { readonly type: "message"; readonly message: ChatMessageDto }
     /** A turn changed (full state). */

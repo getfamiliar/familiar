@@ -2,8 +2,10 @@ import { Buffer } from "node:buffer";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
     AgentRunBus,
+    type AgentRunRow,
     DEFAULT_TOOL_CALL_OFFLOADING_LIMIT,
     EventBus,
+    type EventRow,
     type Logger,
     type PostgresConnection,
     scratchSpillFileName,
@@ -200,17 +202,19 @@ export class PluginToolsGateway implements BastionModule {
             eventId: event.id,
             agentrunId: agentrun.id,
         });
-
-        const toolRunContext = buildHostToolRunContext(tool.hostContext, event.id, limit);
+        if (tool.level === "approval") {
+            // Approval tools run only through the approval gate, which
+            // executes them itself with exactly the approved arguments.
+            replyFailureBody(
+                res,
+                "ApprovalRequired",
+                `Tool "${tool.key}" needs the user's approval and is executed through the approval gate (/approvals/), not directly.`,
+            );
+            return;
+        }
 
         try {
-            const result = await tool.execute(body.args, {
-                event,
-                agentrun,
-                host: tool.hostContext,
-                log: callLog,
-                toolRunContext,
-            });
+            const result = await executeRegisteredTool(tool, body.args, event, agentrun, limit);
             res.writeHead(200, { "content-type": "application/json" });
             res.end(JSON.stringify(result ?? {}));
         } catch (err) {
@@ -227,6 +231,37 @@ export class PluginToolsGateway implements BastionModule {
             replyFailureBody(res, "ToolError", message);
         }
     }
+}
+
+/**
+ * Run a registered host tool for an agentrun: builds the per-call
+ * {@link ToolRunContext} (results over `limit` spill into the event's
+ * scratch folder) and calls the tool's `execute`. Shared by the gateway
+ * and the approval gate, which executes approved calls itself.
+ *
+ * @param tool The registered tool.
+ * @param args The tool arguments.
+ * @param event The event the calling run belongs to.
+ * @param agentrun The calling agentrun.
+ * @param limit Inline result budget in tokens.
+ * @returns The tool's result, verbatim.
+ * @throws Whatever the tool throws (typically a `ToolError`).
+ */
+export async function executeRegisteredTool(
+    tool: RegisteredPluginTool,
+    args: unknown,
+    event: EventRow,
+    agentrun: AgentRunRow,
+    limit: number,
+): Promise<unknown> {
+    const callLog = tool.log.child({ tool: tool.key, eventId: event.id, agentrunId: agentrun.id });
+    return tool.execute(args, {
+        event,
+        agentrun,
+        host: tool.hostContext,
+        log: callLog,
+        toolRunContext: buildHostToolRunContext(tool.hostContext, event.id, limit),
+    });
 }
 
 /** Wire-level success body is the runner output verbatim — no envelope. */

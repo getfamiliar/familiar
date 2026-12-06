@@ -168,6 +168,14 @@ core:
 #         publicUrl: https://familiar.example.com   # optional: where browsers reach it
 #         hasBuiltInAuth: true                      # proxy signs users in itself: no login link for publicUrl
 
+# Approval gate for tools of level `approval` (sending mail, MCP tools
+# listed under `approval:` in mcp.yml) — see docs/approvals.md. All keys
+# are optional and read per use.
+# approval:
+#   ttl: 6h                  # a request expires after this (e.g. 30m, 1d)
+#   maxPending: 20           # more open requests are refused right away
+#   summaryValueChars: 2000  # per-value cut in the summary run's payload
+
 # Encrypted secret store (API keys, tokens, logins), managed with
 # `familiar secrets …` — see docs/secrets.md. Both keys are optional.
 # secrets:

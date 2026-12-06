@@ -21,6 +21,10 @@ import {
     TOPIC_PATTERN,
 } from "@getfamiliar/shared";
 import { defineCommand } from "citty";
+import { ApprovalChannelRegistry } from "../approvals/ApprovalChannelRegistry.js";
+import { ApprovalService, busAccessOf } from "../approvals/ApprovalService.js";
+import { ApprovalStore } from "../approvals/ApprovalStore.js";
+import { ApprovalToolResolver } from "../approvals/ApprovalTools.js";
 import { type Bootstrap, isDevMode } from "../Bootstrap.js";
 import { readBastionTokenFile } from "../bastion/BastionToken.js";
 import { CalendarRegistry } from "../calendar/CalendarRegistry.js";
@@ -138,6 +142,8 @@ export class PluginHost {
     private readonly mailSafety: MailSafety;
     private readonly mailStyleStore: MailStyleStore;
     private readonly storageRegistry: StorageRegistry;
+    private readonly approvalChannelRegistry: ApprovalChannelRegistry;
+    private readonly approvalService: ApprovalService;
     /**
      * Secrets this process changed. One-shot plugin commands report them
      * to a running daemon when they finish (see {@link wrapForExit}).
@@ -223,6 +229,21 @@ export class PluginHost {
             scratchDir: boot.scratchDir,
             stagingDir: `${boot.tmpDir}/storage-staging`,
             log: log.child({ component: "storage" }),
+        });
+        this.approvalChannelRegistry = new ApprovalChannelRegistry();
+        const approvalTools = new ApprovalToolResolver({
+            toolsRegistry: () => this.toolsRegistry,
+            mcpRegistry: this.mcpRegistry,
+            mcp: this.mcpService,
+        });
+        this.approvalService = new ApprovalService({
+            store: new ApprovalStore(() => this.ensureConnection()),
+            bus: busAccessOf(() => this.ensureConnection(), log),
+            config: this.config,
+            channels: this.approvalChannelRegistry,
+            resolveTool: (key) => approvalTools.resolve(key),
+            emit: (event) => this.context("core").events.emit(event),
+            log: log.child({ component: "approvals" }),
         });
         this.promptAppenderRegistry = new PromptAppenderRegistry();
         this.promptPlaceholderRegistry = new PromptPlaceholderRegistry();
@@ -540,6 +561,19 @@ export class PluginHost {
      */
     get calendar(): CalendarService {
         return this.calendarService;
+    }
+
+    /**
+     * The approval gate. Exposed so the daemon can serve it on the bastion,
+     * run its expiry sweep and hand it to its own core contexts.
+     */
+    get approvals(): ApprovalService {
+        return this.approvalService;
+    }
+
+    /** The plugins' approval channels, for core contexts built by the daemon. */
+    get approvalChannels(): ApprovalChannelRegistry {
+        return this.approvalChannelRegistry;
     }
 
     /**
@@ -919,6 +953,7 @@ export class PluginHost {
         this.webUiRegistry.unregisterPlugin(plugin.id);
         this.webMenuRegistry.unregisterPlugin(plugin.id);
         this.webPluginRegistry.unregisterPlugin(plugin.id);
+        this.approvalChannelRegistry.unregisterPlugin(plugin.id);
         this.storageService.resetCaches();
         this.failedPlugins.delete(plugin.id);
 
@@ -1126,6 +1161,8 @@ export class PluginHost {
             calendar: this.calendarService,
             mail: this.mailRegistry,
             storage: this.storageRegistry,
+            approvals: this.approvalService,
+            approvalChannels: this.approvalChannelRegistry,
             secretBroker: this.secretStore.broker,
             secretProviders: this.secretStore.providers,
             secretPatterns:

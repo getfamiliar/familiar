@@ -5,14 +5,19 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import type {
     AgentRunRow,
+    ApprovalChannel,
+    ApprovalDecisionRequest,
+    ApprovalView,
     ChatHandler,
     ChatHistoryQuery,
     ChatMessage,
     EmitOptions,
     NewEvent,
     StepResultRow,
+    WebUiEnv,
 } from "@getfamiliar/shared";
 import { MockLogger } from "@getfamiliar/shared/testing";
+import { Hono } from "hono";
 import { buildChatController } from "./ChatController.js";
 import { ChatHub, ChatInputError } from "./ChatHub.js";
 import type { ChatServerEvent } from "./ChatProtocol.js";
@@ -31,6 +36,9 @@ function fakeHost(history: ChatMessage[] = []) {
     let handler: ChatHandler | null = null;
     let nextEventId = 100;
     const scratchDir = mkdtempSync(path.join(tmpdir(), "web-chat-scratch-"));
+    const approvalChannels = new Map<string, ApprovalChannel>();
+    const decisions: ApprovalDecisionRequest[] = [];
+    const pendingApprovals: ApprovalView[] = [];
     /** Write a file into an event's scratch folder, as emit / the agent would. */
     const writeScratch = (eventId: string, name: string, contents: string | Buffer) => {
         mkdirSync(path.join(scratchDir, eventId), { recursive: true });
@@ -63,6 +71,16 @@ function fakeHost(history: ChatMessage[] = []) {
                 return { id: String(nextEventId++), settled };
             },
         },
+        approvals: {
+            registerChannel: (channelId: string, channel: ApprovalChannel) => {
+                approvalChannels.set(channelId, channel);
+            },
+            listPending: async () => pendingApprovals,
+            decide: async (request: ApprovalDecisionRequest) => {
+                decisions.push(request);
+                return { isRecorded: true, message: `Approval ${request.id} recorded.` };
+            },
+        },
         handlers: {
             list: async () => [{ slashPath: "/chat/web" }, { slashPath: "/mail/draft" }],
             resolve: async (topic: string) => (topic === "mail:draft" ? {} : null),
@@ -93,6 +111,9 @@ function fakeHost(history: ChatMessage[] = []) {
         appended,
         queries,
         writeScratch,
+        approvalChannels,
+        decisions,
+        pendingApprovals,
         deliver: (message: ChatMessage) => {
             if (handler === null) {
                 throw new Error("not subscribed");
@@ -118,6 +139,52 @@ function message(id: string, eventId: string, role: "user" | "assistant"): ChatM
         textContent: `${role} ${id}`,
         createdAt: new Date("2026-11-05T10:00:00Z"),
         deliveredAt: null,
+    };
+}
+
+/**
+ * The controller below a stand-in for the core auth middleware.
+ *
+ * @param hub The hub.
+ * @returns The app.
+ */
+function mountController(hub: ChatHub) {
+    const app = new Hono<WebUiEnv>();
+    app.use(async (c, next) => {
+        c.set("principal", { login: "me@example.com", displayName: "Me", via: "session" });
+        await next();
+    });
+    app.route(
+        "/",
+        buildChatController(() => hub, { handle: async (c) => c.text("page") }),
+    );
+    return app;
+}
+
+/**
+ * An open approval as the gate hands it to a channel.
+ *
+ * @param id Approval id.
+ * @param status Status.
+ * @returns The view.
+ */
+function approvalView(id: string, status: ApprovalView["status"] = "pending"): ApprovalView {
+    return {
+        id,
+        status,
+        tool: "mail_send",
+        originType: "chat",
+        originTopic: "chat:web",
+        originEventId: "100",
+        summary: "Sends a mail.",
+        parameters: [{ name: "to", value: "colleague@example.com" }],
+        text: "Sends a mail.",
+        channel: "web",
+        createdAt: "2026-12-05T12:00:00.000Z",
+        expiresAt: "2026-12-05T18:00:00.000Z",
+        decidedAt: null,
+        decidedBy: null,
+        feedback: null,
     };
 }
 
@@ -395,7 +462,7 @@ describe("buildChatController", () => {
         const host = fakeHost();
         const hub = new ChatHub(host.deps);
         await hub.start();
-        const app = buildChatController(() => hub, { handle: async (c) => c.text("page") });
+        const app = mountController(hub);
         const post = (body: string) =>
             app.request("/api/messages", {
                 method: "POST",
@@ -423,7 +490,7 @@ describe("buildChatController", () => {
     it("accepts multipart messages with files and serves downloads safely", async () => {
         const host = fakeHost();
         const hub = new ChatHub(host.deps);
-        const app = buildChatController(() => hub, { handle: async (c) => c.text("page") });
+        const app = mountController(hub);
         const form = new FormData();
         form.append("text", "look");
         form.append("files", new File(["abc"], "notes.html", { type: "text/html" }));
@@ -455,7 +522,7 @@ describe("buildChatController", () => {
         const host = fakeHost();
         const hub = new ChatHub(host.deps);
         await hub.start();
-        const app = buildChatController(() => hub, { handle: async (c) => c.text("page") });
+        const app = mountController(hub);
         const controller = new AbortController();
         const res = await app.request("/api/events", { signal: controller.signal });
         assert.equal(res.headers.get("content-type"), "text/event-stream");
@@ -477,6 +544,74 @@ describe("buildChatController", () => {
         assert.match(text, /"text":"assistant 1"/);
         controller.abort();
         await reader.cancel();
+        await hub.stop();
+    });
+});
+
+describe("ChatHub approvals", () => {
+    it("shows approval cards, keeps open ones in the snapshot and decides as the signed-in user", async () => {
+        const host = fakeHost();
+        host.pendingApprovals.push(approvalView("old111"));
+        const hub = new ChatHub(host.deps);
+        await hub.start();
+        const channel = host.approvalChannels.get("web");
+        assert.ok(channel, "the hub registers the web channel");
+
+        const events: ChatServerEvent[] = [];
+        hub.addClient((event) => events.push(event));
+        const snapshot = events[0];
+        assert.deepEqual(
+            snapshot?.type === "snapshot" ? snapshot.approvals.map((a) => a.id) : null,
+            ["old111"],
+        );
+
+        assert.equal(await channel.send(approvalView("new222")), "web:new222");
+        assert.equal(events.at(-1)?.type, "approval");
+
+        const res = await mountController(hub).request("/api/approvals/new222", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ decision: "deny", feedback: "not now" }),
+        });
+        assert.equal(res.status, 200);
+        assert.deepEqual(host.decisions, [
+            {
+                id: "new222",
+                channelId: "web",
+                decision: "deny",
+                feedback: "not now",
+                decidedBy: "web:me@example.com",
+            },
+        ]);
+
+        await channel.markResolved("web:new222", approvalView("new222", "denied"));
+        const later: ChatServerEvent[] = [];
+        hub.addClient((event) => later.push(event));
+        assert.deepEqual(
+            later[0]?.type === "snapshot" ? later[0].approvals.map((a) => a.id) : null,
+            ["old111"],
+            "settled cards leave the snapshot",
+        );
+        const bad = await mountController(hub).request("/api/approvals/new222", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ decision: "maybe" }),
+        });
+        assert.equal(bad.status, 400);
+        await hub.stop();
+    });
+
+    it("sends the signed-in user as chat sender", async () => {
+        const host = fakeHost();
+        const hub = new ChatHub(host.deps);
+        await hub.start();
+        const res = await mountController(hub).request("/api/messages", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ text: "ja" }),
+        });
+        assert.equal(res.status, 202);
+        assert.equal(host.emitted[0]?.event.chatSender, "web:me@example.com");
         await hub.stop();
     });
 });

@@ -1,5 +1,6 @@
 import { ChevronUpIcon, FileUpIcon, WifiOffIcon, XIcon } from "lucide-react";
 import * as React from "react";
+import { ApprovalCard } from "@/components/approval-card";
 import { StoredFiles } from "@/components/file-chip";
 import { Markdown } from "@/components/markdown";
 import { MessageActions } from "@/components/message-actions";
@@ -281,6 +282,15 @@ export function Chat({ apiBase }: { readonly apiBase: string }) {
                         </AlertAction>
                     </Alert>
                 )}
+                {chat.approvals.map((approval) => (
+                    <ApprovalCard
+                        key={approval.id}
+                        approval={approval}
+                        onDecide={(decision, feedback) =>
+                            chat.decideApproval(approval.id, decision, feedback)
+                        }
+                    />
+                ))}
                 <PromptForm
                     commands={commands}
                     history={chat.inputHistory}

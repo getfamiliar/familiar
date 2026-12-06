@@ -1,4 +1,5 @@
 import {
+    type ApprovalsApi,
     type AvatarConfig,
     findAvatarConfigProblems,
     firstMenuRoute,
@@ -33,7 +34,12 @@ export interface ShellSource {
     listMenuItems(): readonly WebMenuEntry[];
     /** The plugin pages. */
     listPages(): readonly WebPageEntry[];
+    /** The approval gate (open requests, decisions). */
+    readonly approvals: Pick<ApprovalsApi, "listPending" | "decide">;
 }
+
+/** Channel id recorded for decisions taken on the approvals page. */
+export const APPROVALS_PAGE_CHANNEL = "web-ui";
 
 /** Renders the login-flow pages the core webserver asks for. */
 export interface AuthPageSource {
@@ -64,7 +70,8 @@ export function buildWebUi(
  * route (stays on the start page when the menu is empty), the JSON API
  * lives under `/api`, and every other path is the UI itself (Vite in dev
  * mode, the built bundle otherwise). `PUT /api/settings/avatar` stores the
- * assistant's avatar. Authentication (and the same-origin check for
+ * assistant's avatar; `GET /api/approvals` lists the open approval requests
+ * and `POST /api/approvals/:id` (`{ decision, feedback? }`) decides one. Authentication (and the same-origin check for
  * writes) happened in the core webserver before any of these routes run.
  *
  * @param assets Page / asset handler.
@@ -104,6 +111,35 @@ export function buildWebUiController(assets: UiAssetHandler, shell: ShellSource)
         const avatar = normalizeAvatarConfig(body);
         await shell.saveAssistantAvatar(avatar);
         return c.json({ avatar });
+    });
+    app.get("/api/approvals", async (c) =>
+        c.json({ approvals: await shell.approvals.listPending() }),
+    );
+    app.post("/api/approvals/:id", async (c) => {
+        let body: { decision?: unknown; feedback?: unknown };
+        try {
+            body = (await c.req.json()) as { decision?: unknown; feedback?: unknown };
+        } catch {
+            return c.json({ error: "the request body is not JSON" }, 400);
+        }
+        if (body.decision !== "allow" && body.decision !== "deny") {
+            return c.json({ error: 'decision must be "allow" or "deny"' }, 400);
+        }
+        const feedback =
+            typeof body.feedback === "string" && body.feedback.trim() !== ""
+                ? body.feedback
+                : undefined;
+        const result = await shell.approvals.decide({
+            id: c.req.param("id"),
+            channelId: APPROVALS_PAGE_CHANNEL,
+            decision: body.decision,
+            feedback,
+            decidedBy: `web:${c.get("principal").login}`,
+        });
+        return c.json(
+            { isRecorded: result.isRecorded, message: result.message },
+            result.isRecorded ? 200 : 409,
+        );
     });
     app.all("/api/*", (c) =>
         c.json({ error: `unknown API route ${c.req.method} ${c.req.path}` }, 404),

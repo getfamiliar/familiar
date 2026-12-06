@@ -1,7 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-import type { Logger } from "@getfamiliar/shared";
+import { BASTION_TOKEN_HEADER, type Logger } from "@getfamiliar/shared";
+import { MCP_HOST_CALLER_HEADER } from "../McpHostCaller.js";
 import type { McpTransport } from "./McpTransport.js";
 
 /** Configuration for an `HttpMcpTransport`. */
@@ -108,6 +109,9 @@ const HEADERS_TO_STRIP = new Set([
     "host",
     "connection",
     "content-length",
+    // Familiar's own credentials never reach an MCP server.
+    BASTION_TOKEN_HEADER,
+    MCP_HOST_CALLER_HEADER,
 ]);
 
 /** Copy non-stripped inbound headers, lower-casing names. */

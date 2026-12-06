@@ -1,5 +1,5 @@
 import { createMCPClient, type MCPClient } from "@ai-sdk/mcp";
-import { type Logger, matchesAnyToolPattern, type ToolLevel } from "@getfamiliar/shared";
+import { gateMcpTool, type Logger, type McpToolGating, type ToolLevel } from "@getfamiliar/shared";
 import type { ToolSet } from "ai";
 import { bastionAuthHeaders } from "../utils/BastionAuth.js";
 
@@ -18,44 +18,6 @@ export interface McpClientPoolConfig {
     readonly bastionToken: string;
     /** Logger child the pool writes lifecycle events to. */
     readonly log: Logger;
-}
-
-/**
- * Per-MCP tool-gating globs, resolved container-side. Mirrors the
- * `allowlist` / `denylist` / `approval` / `privileged` fields on the
- * host's `McpEntry`, delivered verbatim on the `/mcp` catalog.
- */
-export interface McpToolGating {
-    readonly allowlist: readonly string[];
-    readonly denylist: readonly string[];
-    readonly approval: readonly string[];
-    readonly privileged: readonly string[];
-}
-
-/**
- * Apply one MCP's gating to a single bare tool name, in order:
- * allowlist → denylist → approval → privileged.
- *
- * @returns the tool's {@link ToolLevel} if it survives allow/deny, or
- *   `null` if it should be dropped (allowlist miss or denylist hit).
- *   `privileged` is evaluated after `approval`, so a tool matching both
- *   ends up `privileged`.
- */
-export function gateMcpTool(toolName: string, gating: McpToolGating): ToolLevel | null {
-    if (gating.allowlist.length > 0 && !matchesAnyToolPattern(gating.allowlist, toolName)) {
-        return null;
-    }
-    if (matchesAnyToolPattern(gating.denylist, toolName)) {
-        return null;
-    }
-    let level: ToolLevel = "default";
-    if (matchesAnyToolPattern(gating.approval, toolName)) {
-        level = "approval";
-    }
-    if (matchesAnyToolPattern(gating.privileged, toolName)) {
-        level = "privileged";
-    }
-    return level;
 }
 
 /**

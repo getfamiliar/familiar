@@ -47,15 +47,22 @@ describe("ToolsFactory — error wrapping", () => {
 });
 
 /**
- * A non-`default` tool is refused in a non-privileged run but runs
- * normally in a privileged one. The guard lives in the tool wrapper, so
- * it applies to every pool tool uniformly (built-in, plugin, MCP).
+ * A `privileged` tool is refused in a non-privileged run but runs normally
+ * in a privileged one; an `approval` tool never runs its own `execute`
+ * but goes through the host's approval gate, in every run. The guard
+ * lives in the tool wrapper, so it applies to every pool tool uniformly
+ * (built-in, plugin, MCP).
  */
 describe("ToolsFactory — security-level enforcement", () => {
     /** Build a one-plugin-tool pool at the given level + privilege. */
     async function buildWithDangerTool(
         level: "approval" | "privileged",
         privileged: boolean,
+        approvalGate?: (
+            toolKey: string,
+            args: unknown,
+            toolCallId: string | undefined,
+        ) => Promise<unknown>,
     ): Promise<ToolSet> {
         const pluginTools: ToolSet = {
             danger_do: tool({
@@ -73,6 +80,7 @@ describe("ToolsFactory — security-level enforcement", () => {
             pluginTools,
             pluginLevelsByKey: new Map([["danger_do", level]]),
             parent: { id: "1", privileged } as unknown as AgentRunRow,
+            approvalGate,
         });
     }
 
@@ -85,22 +93,41 @@ describe("ToolsFactory — security-level enforcement", () => {
         return execute({}, { toolCallId: "t", messages: [] });
     }
 
-    for (const level of ["approval", "privileged"] as const) {
-        it(`refuses a ${level} tool in a non-privileged run`, async () => {
-            const tools = await buildWithDangerTool(level, false);
-            await assert.rejects(invoke(tools, "danger_do"), (err: unknown) => {
-                assert.ok(err instanceof Error);
-                assert.match(err.message, /danger_do/);
-                assert.match(err.message, /non-privileged/);
-                return true;
-            });
+    it("refuses a privileged tool in a non-privileged run", async () => {
+        const tools = await buildWithDangerTool("privileged", false);
+        await assert.rejects(invoke(tools, "danger_do"), (err: unknown) => {
+            assert.ok(err instanceof Error);
+            assert.match(err.message, /danger_do/);
+            assert.match(err.message, /non-privileged/);
+            return true;
         });
+    });
 
-        it(`runs a ${level} tool in a privileged run`, async () => {
-            const tools = await buildWithDangerTool(level, true);
-            assert.equal(await invoke(tools, "danger_do"), "ran");
+    it("runs a privileged tool in a privileged run", async () => {
+        const tools = await buildWithDangerTool("privileged", true);
+        assert.equal(await invoke(tools, "danger_do"), "ran");
+    });
+
+    for (const privileged of [false, true]) {
+        it(`routes an approval tool through the gate (privileged: ${privileged})`, async () => {
+            const calls: { key: string; toolCallId: string | undefined }[] = [];
+            const tools = await buildWithDangerTool(
+                "approval",
+                privileged,
+                async (key, _args, id) => {
+                    calls.push({ key, toolCallId: id });
+                    return "gated";
+                },
+            );
+            assert.equal(await invoke(tools, "danger_do"), "gated");
+            assert.deepEqual(calls, [{ key: "danger_do", toolCallId: "t" }]);
         });
     }
+
+    it("refuses an approval tool when no gate is wired", async () => {
+        const tools = await buildWithDangerTool("approval", true);
+        await assert.rejects(invoke(tools, "danger_do"), /ApprovalUnavailable|approval/i);
+    });
 
     it("runs a default tool in a non-privileged run", async () => {
         const pluginTools: ToolSet = {

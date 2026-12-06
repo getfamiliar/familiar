@@ -10,6 +10,7 @@ import {
     VOICE_BACKGROUND_TOPIC,
     VOICE_BRIEFING_TOPIC,
     VOICE_CALL_TOPIC,
+    VOICE_CHAT_CHANNEL,
 } from "./VoiceProtocol.js";
 import { VoiceService } from "./VoiceService.js";
 
@@ -56,6 +57,9 @@ function currentService(): VoiceService {
  * @param ctx Plugin context.
  */
 async function start(ctx: HostContext): Promise<void> {
+    // A call can't show Allow / Deny buttons: approval requests of voice
+    // delegations go to the default chat channel instead.
+    ctx.approvals.redirectChannel(VOICE_CHAT_CHANNEL);
     const started = new VoiceService({
         host: {
             events: ctx.events,
