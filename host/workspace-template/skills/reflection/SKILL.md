@@ -7,7 +7,7 @@ description: Inspect your own runtime — processed events, agent runs, schedule
 
 | Tool | Use for |
 |---|---|
-| `system_status` | Host snapshot: CPU/load, memory, uptime, disk for data + scratch. Cheap — first call for any "how are you" or health question. |
+| `system_status` | Host snapshot: CPU/load, memory, uptime, disk for data + scratch, temperature, and how the secret store is protected (mode, method such as TPM, locked or not, number of secrets and recovery keys). Cheap — first call for any "how are you" or health question, and for "is my TPM used?" / "are my secrets safe?". |
 | `inference_status` | Per-model call health over the last `windowMinutes` (default 60, max 1440): successes, retryable/fatal errors, status codes, time since last success. First call for "are the models working?" or unexplained slowness. |
 | `event_list` | Recent events (newest first) with state. Filter by `state` (pending/running/done/failed), `search`, `dateFrom`/`dateTo`. Entry point for anything about past work. |
 | `event_report(id)` | One event with its full agent-run tree and outcome. Main tool for "what happened with X". |
@@ -89,7 +89,7 @@ Find the event via `event_list(search: …)` → `event_report(id)` → follow t
 `get_scheduled_subagents` (default next 7 days, or `day`/`from`/`to`). Summarize as a short list in local time.
 
 **Health check of the host (technical)**
-`system_status`. Flag only what matters: disk above ~80 %, sustained load above the CPU count, low free memory, CPU temperature at or above 80 °C (many machines, e.g. a Raspberry Pi 5, start throttling there), and any throttling or under-voltage flags. On small machines like a Raspberry Pi, scratch filling up is the most likely issue; under-voltage almost always means a weak power supply.
+`system_status`. Flag only what matters: disk above ~80 %, sustained load above the CPU count, low free memory, CPU temperature at or above 80 °C (many machines, e.g. a Raspberry Pi 5, start throttling there), and any throttling or under-voltage flags. On small machines like a Raspberry Pi, scratch filling up is the most likely issue; under-voltage almost always means a weak power supply. For the secret store, mention as a hint (not an alarm): no recovery key (the store is lost on a hardware failure — suggest `familiar secrets recovery-key add`), and a method without TPM (`systemd host key`, `key file`) where anyone with a copy of the disk can decrypt it.
 
 # Replay rules
 

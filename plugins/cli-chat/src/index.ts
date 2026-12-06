@@ -1,7 +1,7 @@
 import path from "node:path";
 import { definePlugin, type HostContext } from "@getfamiliar/shared";
 import { defineCommand } from "citty";
-import { CLI_CHAT_TOPIC, runOneShot, runRepl } from "./Repl.js";
+import { CLI_CHANNEL, CLI_CHAT_TOPIC, runOneShot, runRepl } from "./Repl.js";
 
 /**
  * cli-chat plugin.
@@ -20,6 +20,18 @@ export default definePlugin({
     id: "cli-chat",
     workspaceTemplate: path.join(import.meta.dirname, "..", "workspace-template"),
     host: {
+        // In the daemon: tell the host the cli channel takes secret input
+        // (`ask_secret`). The REPL runs in its own process and watches the
+        // requests through the database, so showing needs no daemon code.
+        start: async (ctx) => {
+            ctx.secretInput.registerChannel(CLI_CHANNEL, {
+                show: async () => null,
+                close: async () => {},
+            });
+        },
+        stop: async () => {
+            // The host drops the channel registration on restart.
+        },
         main: (ctx) => cliChatCommand(ctx),
         getEmittedEvents: () => [
             {

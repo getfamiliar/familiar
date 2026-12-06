@@ -54,6 +54,14 @@ function makeCtx(options: {
                 appended.push({ eventId, text });
             },
         },
+        secretInput: {
+            async subscribe() {
+                return () => {};
+            },
+            async listPending() {
+                return [];
+            },
+        },
         events: {
             async emit() {
                 if (captured) {

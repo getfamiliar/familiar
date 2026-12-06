@@ -61,10 +61,33 @@ Summarize for the user: which server and why, its rating with the main findings,
 ### 7. Install
 
 1. `mcp_add` with the gating from step 5 — and, for a Docker image that stores a login or token on disk, the `volumes` entry for it (see "Where a server keeps its state").
-2. If `secretsToEnter` is not empty: ask the user to put the values into `config/mcp.yml` (they edit the file directly; nobody pastes secrets into the chat).
+2. If `secretsToEnter` is not empty: call `ask_secret` once per listed name, before the reload — see "Entering secrets" below. If the user cancels one, stop here: tell them the server can't start without it and leave the entry in place, so they can enter it later.
 3. Run any setup command with `mcp_execute_bash_command`. A login writes its token into the server's persistent storage, so it is done once, not per run.
 4. `config_reload`. The report lists added / removed / changed servers.
 5. In your next run the server's tools are available — check with `tool_list` (filter by the id) that the gating leaves exactly the intended tools, and tighten it with `mcp_remove` + `mcp_add` if not. Errors while starting a server show up in `log_search` with `mcp: "<id>"`.
+
+## Entering secrets
+
+A secret env value of a server lives in the secret store under `mcp/<id>/<ENV_NAME>`: `<id>` is the id you passed to `mcp_add`, `<ENV_NAME>` the env var's name exactly as in the entry (same case). Take the names verbatim from `secretsToEnter` instead of building them yourself. Right before the server's container starts, the host fills each env var from its secret; you never see the values.
+
+Call `ask_secret` once per name. The user types the value into a dedicated input of their chat (web chat or `familiar cli-chat`); the call waits until they answered and returns `stored` or `cancelled`, never the value. A stored secret is applied right away (the reload also picks up a pending `mcp.yml` change).
+
+- `name`: the name from `secretsToEnter`.
+- `title`: what the user enters, named like the service does ("GitHub personal access token").
+- `description`: markdown help from the README — where the user creates the value (link), which scopes or permissions to choose (the narrowest that fits the purpose, see "Proportionate settings"), how long it should be valid.
+- `pattern`: only when the README or the provider documents the format exactly (e.g. `ghp_[A-Za-z0-9]{36}` for classic GitHub tokens); a wrong pattern locks the user out. Leave it out when unsure.
+
+Example:
+
+```json
+{
+  "name": "mcp/github/GITHUB_PERSONAL_ACCESS_TOKEN",
+  "title": "GitHub personal access token",
+  "description": "Create a fine-grained token at https://github.com/settings/personal-access-tokens with read access to *Issues* and *Pull requests* for the repositories I should see."
+}
+```
+
+If it fails with `SecretInputUnsupported` (the user writes from Telegram or WhatsApp — messengers never take secrets), give them, per name, `familiar secrets set <name>` to run in a terminal, or ask them to continue in the web chat or cli-chat. To replace a stored token later (rotated, wrong scope), call `ask_secret` with the same name; the input tells the user that it replaces the existing one.
 
 ## Entry shape
 
@@ -78,7 +101,7 @@ Summarize for the user: which server and why, its rating with the main findings,
     - `npm` + `package` (+ optional `version`)
     - `pypi` + `package` (+ optional `version`)
     - `external` + `url` (a remote MCP over HTTP)
-  - `env` (optional): `[{ name, value, is_secret?, description? }]`. Secret values (`is_secret: true`, or a name containing KEY/TOKEN/PASSWORD/SECRET) must be `""` — the result lists them under `secretsToEnter`.
+  - `env` (optional): `[{ name, value, is_secret?, description? }]`. Secret values (`is_secret: true`, or a name containing KEY/TOKEN/PASSWORD/SECRET) must be `""` — the result lists them under `secretsToEnter`, and the user enters them through `ask_secret` (see "Entering secrets").
   - `args` (optional): extra command-line arguments.
   - `volumes` (optional): extra mounts as `source:container-path[:ro]` — mainly a named volume for a Docker image's login state (see below).
   - `command` (optional): npm/pypi — the executable when its name differs from the package name; Docker — overrides the image's entrypoint.

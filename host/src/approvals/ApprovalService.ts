@@ -29,6 +29,7 @@ import {
     toApprovalParameters,
 } from "./ApprovalText.js";
 import type { GatedTool } from "./ApprovalTools.js";
+import { resolveUserChannel, type UserChannelRoute } from "./UserChannelRoute.js";
 
 /** Exact topic of the summary run (`workspace/system/approval-summary.md`). */
 export const APPROVAL_SUMMARY_TOPIC = "system:approval-summary";
@@ -499,21 +500,12 @@ export class ApprovalService {
      * Where an approval goes: chat runs ask on their own channel (unless
      * it can't take decisions), handler runs on `core.defaultChatChannel`.
      */
-    private routeFor(event: EventRow): {
-        readonly originType: "chat" | "handler";
-        readonly channel: string | null;
-    } {
-        const own = event.preferredChatChannelId;
-        if (
-            event.isChat &&
-            typeof own === "string" &&
-            own.length > 0 &&
-            !this.deps.channels.isRedirected(own)
-        ) {
-            return { originType: "chat", channel: own };
-        }
-        const fallback = this.deps.config.getString("core.defaultChatChannel", null);
-        return { originType: "handler", channel: fallback };
+    private routeFor(event: EventRow): UserChannelRoute {
+        return resolveUserChannel(
+            event,
+            this.deps.config.getString("core.defaultChatChannel", null),
+            (channelId) => this.deps.channels.isRedirected(channelId),
+        );
     }
 
     /** The configured deadline, falling back to the default on a bad value. */

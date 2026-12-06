@@ -14,6 +14,7 @@ import {
     type PostgresConnection,
     type ScheduledSubagentBus,
     type StepResultBus,
+    TOOL_WAITS_SETTLED_CHANNEL,
     type ToolCallBus,
     ToolError,
 } from "@getfamiliar/shared";
@@ -24,7 +25,7 @@ import { RetryableModelException } from "./agent-runner/RetryableModelException.
 import { StepLimitReachedError } from "./agent-runner/StepLimitReachedError.js";
 import type { ChatManager } from "./chat/ChatManager.js";
 import { type ApprovalClient, unwrapGateResponse } from "./host-tools/ApprovalClient.js";
-import type { HostToolsClient } from "./host-tools/HostToolsClient.js";
+import type { HostToolsClient, HostToolWait } from "./host-tools/HostToolsClient.js";
 import type { McpClientPool } from "./mcp/McpClientPool.js";
 import type { Clock, TimerHandle } from "./testing/MockClock.js";
 import { buildContainerToolRunContext } from "./tools/ContainerToolRunContext.js";
@@ -165,11 +166,13 @@ export interface SchedulerDeps {
      */
     readonly approvalClient?: Pick<ApprovalClient, "request" | "resume">;
     /**
-     * Subscribe to approval decisions (`approvals_decided`): the handler
+     * Subscribe to settled host waits — approval decisions
+     * (`approvals_decided`) and settled tool waits of suspended host
+     * tools (`tool_waits_settled`): the handler
      * gets the waiting agentrun and tool-call id. Production listens on
-     * postgres ({@link subscribeApprovalDecisions}); optional for tests.
+     * postgres ({@link subscribeHostWaits}); optional for tests.
      */
-    readonly subscribeApprovalDecisions?: (
+    readonly subscribeHostWaits?: (
         handler: (agentrunId: string, toolCallId: string) => void,
     ) => () => void;
 }
@@ -182,21 +185,24 @@ interface ChildWaiter {
     readonly reject: (err: Error) => void;
 }
 
-/** A tool call parked on an approval, resolved once the user decided. */
-interface ApprovalWaiter {
-    readonly kind: "approval";
+/**
+ * A tool call parked on the host — an approval or a suspended host tool —
+ * resolved once the host settled it.
+ */
+interface HostWaiter {
+    readonly kind: "host";
     readonly toolCallId: string;
-    /** Set when the decision NOTIFY arrived; the run may resume. */
-    isDecided: boolean;
+    /** Set when the settle NOTIFY arrived; the run may resume. */
+    isSettled: boolean;
     readonly resolve: () => void;
     readonly reject: (err: Error) => void;
 }
 
-type Waiter = ChildWaiter | ApprovalWaiter;
+type Waiter = ChildWaiter | HostWaiter;
 
-/** Key of an approval waiter in {@link ActiveAgent.waiters} (child waiters use the child id). */
-function approvalWaiterKey(toolCallId: string): string {
-    return `approval:${toolCallId}`;
+/** Key of a host waiter in {@link ActiveAgent.waiters} (child waiters use the child id). */
+function hostWaiterKey(toolCallId: string): string {
+    return `host:${toolCallId}`;
 }
 
 interface ActiveAgent {
@@ -210,17 +216,17 @@ interface ActiveAgent {
     readonly abortController: AbortController;
     /**
      * Parked calls: `waitForSubagent` keyed by the child agentrun id,
-     * approval waits keyed by {@link approvalWaiterKey}.
+     * host waits (approvals, suspended host tools) keyed by {@link hostWaiterKey}.
      */
     readonly waiters: Map<string, Waiter>;
     /**
      * Tool calls of this run that submitted a gated call and may still
-     * park; a decision NOTIFY arriving before they park is remembered in
-     * {@link decidedApprovals}.
+     * park; a settle NOTIFY arriving before they park is remembered in
+     * {@link settledHostWaits}.
      */
-    readonly expectedApprovals: Set<string>;
-    /** Tool calls whose approval was decided before they parked. */
-    readonly decidedApprovals: Set<string>;
+    readonly expectedHostWaits: Set<string>;
+    /** Tool calls whose host wait was settled before they parked. */
+    readonly settledHostWaits: Set<string>;
     /** `true` while the runner is parked on at least one waiter. */
     paused: boolean;
     /**
@@ -305,9 +311,9 @@ export class AgentrunScheduler {
         await this.deps.recovery.recover();
 
         const unsubscribe = this.deps.subscribeChanges(() => this.tick());
-        const unsubscribeApprovals =
-            this.deps.subscribeApprovalDecisions?.((agentrunId, toolCallId) => {
-                void this.onApprovalDecided(agentrunId, toolCallId);
+        const unsubscribeHostWaits =
+            this.deps.subscribeHostWaits?.((agentrunId, toolCallId) => {
+                void this.onHostWaitSettled(agentrunId, toolCallId);
             }) ?? (() => {});
 
         // Pull whatever the recovery exposed before we register for
@@ -331,7 +337,7 @@ export class AgentrunScheduler {
         log.info("agentrun scheduler shutting down");
         this.isShuttingDown = true;
         unsubscribe();
-        unsubscribeApprovals();
+        unsubscribeHostWaits();
 
         // Abort every active runner. The runners' promises settle with
         // an AbortError; `onRunSettled` short-circuits the DB writes
@@ -502,8 +508,8 @@ export class AgentrunScheduler {
             runPromise: undefined as unknown as Promise<string>, // filled below
             abortController,
             waiters: new Map(),
-            expectedApprovals: new Set(),
-            decidedApprovals: new Set(),
+            expectedHostWaits: new Set(),
+            settledHostWaits: new Set(),
             paused: false,
             isWaitingForInference: false,
             timeoutHandle: null,
@@ -558,12 +564,12 @@ export class AgentrunScheduler {
 
         // Resolve every parked waiter. Fetch each child's settled row
         // through the bus so the tool callback receives an up-to-date
-        // snapshot (including resultText / error). Approval waiters just
+        // snapshot (including resultText / error). Host waiters just
         // continue: the tool fetches its outcome from the host.
         const entries = [...active.waiters.values()];
         active.waiters.clear();
         for (const waiter of entries) {
-            if (waiter.kind === "approval") {
+            if (waiter.kind === "host") {
                 waiter.resolve();
                 continue;
             }
@@ -652,7 +658,7 @@ export class AgentrunScheduler {
             );
         }
         const callId = toolCallId ?? randomUUID();
-        active.expectedApprovals.add(callId);
+        active.expectedHostWaits.add(callId);
         try {
             let response = await client.request({
                 agentrunId: row.id,
@@ -666,7 +672,7 @@ export class AgentrunScheduler {
                     { agentrunId: row.id, approvalId: response.approvalId, tool: toolKey },
                     `agentrun ${row.id} waits for approval ${response.approvalId} of tool ${toolKey}`,
                 );
-                await this.waitForApproval(active, callId);
+                await this.waitForHost(active, callId);
                 response = await client.resume({
                     agentrunId: row.id,
                     approvalId: response.approvalId,
@@ -675,24 +681,46 @@ export class AgentrunScheduler {
             }
             return unwrapGateResponse(response);
         } finally {
-            active.expectedApprovals.delete(callId);
-            active.decidedApprovals.delete(callId);
+            active.expectedHostWaits.delete(callId);
+            active.settledHostWaits.delete(callId);
         }
     }
 
     /**
-     * Park until the approval of `toolCallId` was decided. Returns at once
-     * when the decision NOTIFY already arrived.
+     * The per-run hooks that park suspended host tool calls (see
+     * {@link HostToolWait}): the same waiter machinery as the approval
+     * gate, woken by `tool_waits_settled`.
+     *
+     * @param active The run.
+     * @returns The hooks for its host tools.
      */
-    private async waitForApproval(active: ActiveAgent, toolCallId: string): Promise<void> {
-        if (active.decidedApprovals.delete(toolCallId)) {
+    private hostToolWaitFor(active: ActiveAgent): HostToolWait {
+        return {
+            expect: (toolCallId) => {
+                active.expectedHostWaits.add(toolCallId);
+            },
+            wait: (toolCallId) => this.waitForHost(active, toolCallId),
+            release: (toolCallId) => {
+                active.expectedHostWaits.delete(toolCallId);
+                active.settledHostWaits.delete(toolCallId);
+            },
+        };
+    }
+
+    /**
+     * Park until the host settled the wait of `toolCallId` (an approval
+     * decision or a suspended host tool's wait). Returns at once
+     * when the settle NOTIFY already arrived.
+     */
+    private async waitForHost(active: ActiveAgent, toolCallId: string): Promise<void> {
+        if (active.settledHostWaits.delete(toolCallId)) {
             return;
         }
         await this.pause(active);
         await new Promise<void>((resolve, reject) => {
             const signal = active.abortController.signal;
             const onAbort = () => {
-                active.waiters.delete(approvalWaiterKey(toolCallId));
+                active.waiters.delete(hostWaiterKey(toolCallId));
                 reject(signal.reason instanceof Error ? signal.reason : new Error("aborted"));
             };
             if (signal.aborted) {
@@ -700,21 +728,21 @@ export class AgentrunScheduler {
                 return;
             }
             signal.addEventListener("abort", onAbort, { once: true });
-            active.waiters.set(approvalWaiterKey(toolCallId), {
-                kind: "approval",
+            active.waiters.set(hostWaiterKey(toolCallId), {
+                kind: "host",
                 toolCallId,
-                isDecided: false,
+                isSettled: false,
                 resolve: () => {
                     signal.removeEventListener("abort", onAbort);
                     resolve();
                 },
                 reject,
             });
-            // The decision may have landed while we paused.
-            if (active.decidedApprovals.delete(toolCallId)) {
-                const waiter = active.waiters.get(approvalWaiterKey(toolCallId));
-                if (waiter?.kind === "approval") {
-                    waiter.isDecided = true;
+            // The settle NOTIFY may have landed while we paused.
+            if (active.settledHostWaits.delete(toolCallId)) {
+                const waiter = active.waiters.get(hostWaiterKey(toolCallId));
+                if (waiter?.kind === "host") {
+                    waiter.isSettled = true;
                 }
                 void this.resumeIfReady(active);
             }
@@ -722,31 +750,31 @@ export class AgentrunScheduler {
     }
 
     /**
-     * An approval of one of our runs was decided (NOTIFY). Wake the parked
-     * call, or remember the decision for a call that hasn't parked yet.
+     * A host wait of one of our runs was settled (NOTIFY). Wake the parked
+     * call, or remember the settlement for a call that hasn't parked yet.
      */
-    private async onApprovalDecided(agentrunId: string, toolCallId: string): Promise<void> {
+    private async onHostWaitSettled(agentrunId: string, toolCallId: string): Promise<void> {
         const active = this.active.get(agentrunId);
         if (active === undefined) {
             return;
         }
-        const waiter = active.waiters.get(approvalWaiterKey(toolCallId));
-        if (waiter?.kind === "approval") {
-            waiter.isDecided = true;
+        const waiter = active.waiters.get(hostWaiterKey(toolCallId));
+        if (waiter?.kind === "host") {
+            waiter.isSettled = true;
             await this.resumeIfReady(active);
             return;
         }
-        if (active.expectedApprovals.has(toolCallId)) {
-            active.decidedApprovals.add(toolCallId);
+        if (active.expectedHostWaits.has(toolCallId)) {
+            active.settledHostWaits.add(toolCallId);
         }
     }
 
     /**
      * Re-pend a paused run once nothing it waits for is open: every
-     * approval decided and every started child settled.
+     * host wait settled and every started child settled.
      */
     private async resumeIfReady(active: ActiveAgent): Promise<void> {
-        if (!active.paused || this.isShuttingDown || hasUndecidedApproval(active)) {
+        if (!active.paused || this.isShuttingDown || hasUnsettledHostWait(active)) {
             return;
         }
         const { agentRunBus } = this.deps;
@@ -885,8 +913,8 @@ export class AgentrunScheduler {
             const parentId = row.parentAgentrunId;
             const allDone = await agentRunBus.areAllStartedChildrenSettled(parentId);
             const parentActive = this.active.get(parentId);
-            const isApprovalOpen = parentActive !== undefined && hasUndecidedApproval(parentActive);
-            if (allDone && !isApprovalOpen) {
+            const isHostWaitOpen = parentActive !== undefined && hasUnsettledHostWait(parentActive);
+            if (allDone && !isHostWaitOpen) {
                 const parent = await agentRunBus.getById(parentId);
                 if (parent?.state === "waiting") {
                     await agentRunBus.update(parentId, { state: "pending" });
@@ -1028,6 +1056,7 @@ export class AgentrunScheduler {
                     row.eventId,
                     row.id,
                     offloadTokenThreshold,
+                    this.hostToolWaitFor(active),
                 );
                 return ToolsFactory.build({
                     approvalGate: hasApprovalGate
@@ -1103,10 +1132,10 @@ export class AgentrunScheduler {
     }
 }
 
-/** Whether any approval the run is parked on is still undecided. */
-function hasUndecidedApproval(active: ActiveAgent): boolean {
+/** Whether any host wait the run is parked on is still unsettled. */
+function hasUnsettledHostWait(active: ActiveAgent): boolean {
     for (const waiter of active.waiters.values()) {
-        if (waiter.kind === "approval" && !waiter.isDecided) {
+        if (waiter.kind === "host" && !waiter.isSettled) {
             return true;
         }
     }
@@ -1114,12 +1143,12 @@ function hasUndecidedApproval(active: ActiveAgent): boolean {
 }
 
 /**
- * Production wiring helper for the Scheduler's
- * `subscribeApprovalDecisions`: listens on `approvals_decided` and hands
- * the waiting agentrun and tool-call id (payload `<agentrunId>:<toolCallId>`)
- * to `handler`.
+ * Production wiring helper for the Scheduler's `subscribeHostWaits`:
+ * listens on `approvals_decided` and `tool_waits_settled` and hands the
+ * waiting agentrun and tool-call id (payload `<agentrunId>:<toolCallId>`
+ * on both channels) to `handler`.
  */
-export function subscribeApprovalDecisions(
+export function subscribeHostWaits(
     connection: PostgresConnection,
     handler: (agentrunId: string, toolCallId: string) => void,
 ): () => void {
@@ -1130,14 +1159,19 @@ export function subscribeApprovalDecisions(
         }
         handler(payload.slice(0, colon), payload.slice(colon + 1));
     };
-    void connection.listen(APPROVALS_DECIDED_CHANNEL, wrapper);
+    const channels = [APPROVALS_DECIDED_CHANNEL, TOOL_WAITS_SETTLED_CHANNEL];
+    for (const channel of channels) {
+        void connection.listen(channel, wrapper);
+    }
     let disposed = false;
     return () => {
         if (disposed) {
             return;
         }
         disposed = true;
-        void connection.unlisten(APPROVALS_DECIDED_CHANNEL, wrapper);
+        for (const channel of channels) {
+            void connection.unlisten(channel, wrapper);
+        }
     };
 }
 

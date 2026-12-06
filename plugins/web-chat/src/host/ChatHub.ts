@@ -11,6 +11,8 @@ import {
     type NewEvent,
     type ParsedChatInput,
     parseChatInput,
+    type SecretInputResult,
+    type SecretInputView,
     type StepResultRow,
 } from "@getfamiliar/shared";
 import { buildUploadFiles, type ChatUpload, isInlineImage, listChatFiles } from "./ChatFiles.js";
@@ -19,6 +21,7 @@ import {
     type ChatFileDto,
     type ChatHistoryDto,
     type ChatRunDto,
+    type ChatSecretRequestDto,
     type ChatServerEvent,
     type ChatStepDto,
     type ChatTurnDto,
@@ -48,6 +51,8 @@ export interface ChatHubDeps {
     readonly events: HostContext["events"];
     /** Approval gate: the hub shows requests for the web channel as cards. */
     readonly approvals: HostContext["approvals"];
+    /** Secret input: the hub shows `ask_secret` requests for the web channel as cards. */
+    readonly secretInput: HostContext["secretInput"];
     readonly handlers: ChatHandlerCatalog;
     readonly scratch: Pick<HostContext["scratch"], "listFiles" | "resolveFile">;
     /** Mount of the chat API (`/plugins/web-chat/api`), for download URLs. */
@@ -110,6 +115,8 @@ export class ChatHub {
     private readonly retentionTimers = new Set<NodeJS.Timeout>();
     /** Open approval requests on the web channel, by id. */
     private readonly approvals = new Map<string, ChatApprovalDto>();
+    /** Open secret requests on the web channel, by id. */
+    private readonly secretRequests = new Map<string, ChatSecretRequestDto>();
     private unsubscribe: (() => Promise<void>) | null = null;
 
     /**
@@ -140,6 +147,18 @@ export class ChatHub {
                 this.approvals.set(view.id, toApprovalDto(view));
             }
         }
+        this.deps.secretInput.registerChannel(WEB_CHAT_CHANNEL, {
+            show: async (view) => {
+                this.showSecretRequest(view);
+                return `web:${view.id}`;
+            },
+            close: async (_messageRef, view) => {
+                this.showSecretRequest(view);
+            },
+        });
+        for (const view of await this.deps.secretInput.listPending(WEB_CHAT_CHANNEL)) {
+            this.secretRequests.set(view.id, toSecretRequestDto(view));
+        }
         this.unsubscribe = await this.deps.chat.subscribe(
             { channelId: WEB_CHAT_CHANNEL },
             (message) => Promise.resolve(this.onChatMessage(message)),
@@ -156,6 +175,7 @@ export class ChatHub {
         this.retentionTimers.clear();
         this.turns.clear();
         this.approvals.clear();
+        this.secretRequests.clear();
         this.answeredEvents.clear();
         this.clients.clear();
         await unsubscribe?.();
@@ -174,6 +194,7 @@ export class ChatHub {
             type: "snapshot",
             turns: [...this.turns.values()].map(toTurnDto),
             approvals: [...this.approvals.values()],
+            secretRequests: [...this.secretRequests.values()],
         });
         return () => {
             this.clients.delete(client);
@@ -295,6 +316,56 @@ export class ChatHub {
             this.showApproval(result.view);
         }
         return result;
+    }
+
+    /**
+     * Hand the value the user entered on a secret card to the host, which
+     * writes it into the secret store. The value is passed on and dropped;
+     * it is never logged, broadcast or kept.
+     *
+     * @param id Secret request id.
+     * @param value The entered value.
+     * @param login Login of the signed-in user.
+     * @returns The host's answer (never containing the value).
+     */
+    submitSecret(id: string, value: string, login: string): Promise<SecretInputResult> {
+        return this.deps.secretInput.submit({
+            id,
+            channelId: WEB_CHAT_CHANNEL,
+            value,
+            submittedBy: `web:${login}`,
+        });
+    }
+
+    /**
+     * The user declined to enter a secret.
+     *
+     * @param id Secret request id.
+     * @param login Login of the signed-in user.
+     * @returns The host's answer.
+     */
+    cancelSecret(id: string, login: string): Promise<SecretInputResult> {
+        return this.deps.secretInput.cancel({
+            id,
+            channelId: WEB_CHAT_CHANNEL,
+            cancelledBy: `web:${login}`,
+        });
+    }
+
+    /**
+     * Show (or update) a secret card in every tab; settled requests leave
+     * the open set.
+     *
+     * @param view The request.
+     */
+    private showSecretRequest(view: SecretInputView): void {
+        const dto = toSecretRequestDto(view);
+        if (dto.status === "pending") {
+            this.secretRequests.set(dto.id, dto);
+        } else {
+            this.secretRequests.delete(dto.id);
+        }
+        this.broadcast({ type: "secretRequest", secretRequest: dto });
     }
 
     /**
@@ -514,6 +585,22 @@ function toApprovalDto(view: ApprovalView): ChatApprovalDto {
         expiresAt: view.expiresAt,
         decidedBy: view.decidedBy,
         feedback: view.feedback,
+    };
+}
+
+/** Project a secret request onto its wire shape. */
+function toSecretRequestDto(view: SecretInputView): ChatSecretRequestDto {
+    return {
+        id: view.id,
+        status: view.status,
+        secretName: view.secretName,
+        title: view.title,
+        description: view.description,
+        pattern: view.pattern,
+        isOverwrite: view.isOverwrite,
+        createdAt: view.createdAt,
+        expiresAt: view.expiresAt,
+        settledBy: view.settledBy,
     };
 }
 

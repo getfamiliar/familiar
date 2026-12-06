@@ -15,6 +15,29 @@ export type HostSealerId = "systemd-creds-tpm2" | "systemd-creds-host";
 /** Ids of the {@link DekCache}s. */
 export type DekCacheId = "keyfile" | "keyring" | "runtime-file" | "memory";
 
+/** Plain-language description per unlock method, for status output to the user and the agent. */
+const UNLOCK_METHOD_DESCRIPTIONS: Readonly<Record<HostSealerId | DekCacheId, string>> = {
+    "systemd-creds-tpm2": "TPM 2.0 via systemd-creds (key bound to this machine's TPM)",
+    "systemd-creds-host": "systemd host key via systemd-creds (no TPM; the host key lies on disk)",
+    keyfile: "key file config/secrets.key (plain file on disk)",
+    keyring: "kernel keyring cache (passphrase needed after a system restart)",
+    "runtime-file": "tmpfs file in $XDG_RUNTIME_DIR (passphrase needed after a system restart)",
+    memory: "process RAM only (passphrase needed after every daemon start)",
+};
+
+/**
+ * @param method A recorded unlock method id (`VaultStatus.method`), or `null` before initialization.
+ * @returns What the method means in plain language; an unknown id verbatim.
+ */
+export function describeUnlockMethod(method: string | null): string {
+    if (method === null) {
+        return "not initialized yet";
+    }
+    return Object.hasOwn(UNLOCK_METHOD_DESCRIPTIONS, method)
+        ? UNLOCK_METHOD_DESCRIPTIONS[method as HostSealerId | DekCacheId]
+        : method;
+}
+
 /** Seals the data key to this machine. */
 export interface HostSealer {
     readonly id: HostSealerId;

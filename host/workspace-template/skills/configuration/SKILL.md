@@ -1,7 +1,7 @@
 ---
 name: configuration
 description: Change Familiar's own configuration (config.yml settings, plugins, MCP servers) with the user, apply it without a daemon restart, and give the user access to the web interface.
-tools: config_reload
+tools: config_reload, ask_secret
 ---
 
 # Changing the configuration
@@ -21,8 +21,9 @@ Always work in this order:
 API keys, tokens and passwords never go through you. They live in the encrypted secret store, which you can't read or write; `config.yml` holds no credentials (only the Postgres password, masked as `"***set***"`). MCP env vars whose name contains `key`, `token`, `password` or `secret` are secrets too: the `mcp_*` tools refuse to write them.
 
 - Never ask the user to paste a secret into the chat. If they do anyway, do not repeat it, do not store it anywhere, and tell them to rotate it.
-- When a secret is needed, tell the user the exact secret name and ask them to run `familiar secrets set <name>` in a terminal (hidden prompt; it applies to the running daemon by itself). Names: `inference/keys/<provider>` (LLM API keys), `telegram/bot-token`, `tailscale/auth-key`, `webserver/trusted-proxies/<name>`, `mcp/<id>/<ENV_NAME>` (e.g. `mcp/github/GITHUB_TOKEN`). Logins of ms365, tesla and whatsapp are stored by their own `familiar <plugin> login` / `link` commands.
+- When a secret is needed, call `ask_secret` with the exact secret name, a short `title` and a `description` telling the user where to find the value. The user types it into a dedicated input of their chat (web chat or `familiar cli-chat`); you never see it, and it applies to the running daemon by itself. Give a `pattern` only when you are sure of the format. If the call fails with `SecretInputUnsupported` (e.g. Telegram, WhatsApp — messengers never take secrets), ask the user to switch to the web chat or cli-chat, or to run `familiar secrets set <name>` in a terminal (hidden prompt; it applies by itself). If the user cancels, don't ask again unless they want to. Names: `inference/keys/<provider>` (LLM API keys), `telegram/bot-token`, `tailscale/auth-key`, `webserver/trusted-proxies/<name>`, `mcp/<id>/<ENV_NAME>` (e.g. `mcp/github/GITHUB_TOKEN`). Logins of ms365, tesla and whatsapp are stored by their own `familiar <plugin> login` / `link` commands.
 - If something fails because a secret is missing, the error names the secret; pass that on.
+- How the store is protected (TPM, systemd host key, key file, or a passphrase after restarts) and whether recovery keys exist is shown by `system_status`. Only the user can change it, in a terminal: `familiar secrets rewrap` (mode / method) and `familiar secrets recovery-key add`.
 
 ## Recipes
 

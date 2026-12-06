@@ -1,4 +1,6 @@
 import { APPROVALS_DECIDED_CHANNEL } from "./Approval.js";
+import { SECRET_INPUT_CHANGED_CHANNEL } from "./SecretInput.js";
+import { TOOL_WAITS_SETTLED_CHANNEL } from "./ToolSuspend.js";
 
 /**
  * SQL that defines the bus-state schema. Idempotent: every statement is
@@ -726,6 +728,86 @@ DROP TRIGGER IF EXISTS approvals_notify_decided_trg ON approvals;
 CREATE TRIGGER approvals_notify_decided_trg
   AFTER UPDATE OF status ON approvals
   FOR EACH ROW EXECUTE FUNCTION approvals_notify_decided();
+
+-- ───────── tool waits ─────────
+--
+-- Suspended host tool calls (shared/src/ToolSuspend.ts): a host tool that
+-- has to wait (e.g. for the user) returns a suspension instead of blocking
+-- its HTTP call; the container parks the run until the host settles the
+-- wait. The settle UPDATE NOTIFYs tool_waits_settled with
+-- <agentrunId>:<toolCallId>, the same payload format as approvals_decided.
+CREATE TABLE IF NOT EXISTS tool_waits (
+  id            text PRIMARY KEY,
+  agentrun_id   bigint NOT NULL REFERENCES agentruns(id) ON DELETE CASCADE,
+  tool_call_id  text NOT NULL,
+  tool          text NOT NULL,
+  state         text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'settled')),
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  settled_at    timestamptz
+);
+
+CREATE INDEX IF NOT EXISTS tool_waits_agentrun_idx ON tool_waits (agentrun_id);
+
+CREATE OR REPLACE FUNCTION tool_waits_notify_settled() RETURNS trigger AS $$
+BEGIN
+  IF OLD.state = 'pending' AND NEW.state = 'settled' THEN
+    PERFORM pg_notify(
+      '${TOOL_WAITS_SETTLED_CHANNEL}',
+      NEW.agentrun_id::text || ':' || NEW.tool_call_id
+    );
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS tool_waits_notify_settled_trg ON tool_waits;
+CREATE TRIGGER tool_waits_notify_settled_trg
+  AFTER UPDATE OF state ON tool_waits
+  FOR EACH ROW EXECUTE FUNCTION tool_waits_notify_settled();
+
+-- ───────── secret input ─────────
+--
+-- Requests of the core tool ask_secret (host/src/secret-input/): the user
+-- types a secret into the chat UI, the host writes it into the secret
+-- store. The value is never stored here (nor anywhere outside the secret
+-- store). wait_id is the tool wait the parked ask_secret call waits on;
+-- apply_report is the markdown report of the reload that applied the new
+-- secret to the running daemon.
+CREATE TABLE IF NOT EXISTS secret_input_requests (
+  id               text PRIMARY KEY,
+  wait_id          text,
+  origin_event_id  bigint NOT NULL,
+  agentrun_id      bigint NOT NULL,
+  secret_name      text NOT NULL,
+  title            text NOT NULL,
+  description      text,
+  pattern          text,
+  is_overwrite     boolean NOT NULL DEFAULT false,
+  channel          text NOT NULL,
+  message_ref      text,
+  status           text NOT NULL DEFAULT 'pending'
+                   CHECK (status IN ('pending', 'stored', 'cancelled', 'expired', 'superseded')),
+  apply_report     text,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  expires_at       timestamptz NOT NULL,
+  settled_at       timestamptz,
+  settled_by       text
+);
+
+CREATE INDEX IF NOT EXISTS secret_input_requests_status_idx
+  ON secret_input_requests (status, channel, created_at);
+
+CREATE OR REPLACE FUNCTION secret_input_notify_changed() RETURNS trigger AS $$
+BEGIN
+  PERFORM pg_notify('${SECRET_INPUT_CHANGED_CHANNEL}', NEW.channel || ':' || NEW.id);
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS secret_input_notify_changed_trg ON secret_input_requests;
+CREATE TRIGGER secret_input_notify_changed_trg
+  AFTER INSERT OR UPDATE OF status ON secret_input_requests
+  FOR EACH ROW EXECUTE FUNCTION secret_input_notify_changed();
 `;
 
 /**

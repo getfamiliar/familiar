@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import {
     CORE_PLUGIN_ID,
     DEFAULT_TOOL_LEVEL,
+    isSuspendedToolBody,
     type Logger,
     ToolError,
     type ToolLevel,
@@ -27,6 +29,22 @@ export interface HostToolsClientConfig {
     readonly bastionToken: string;
     /** Logger child for fetch / dispatch lines. */
     readonly log: Logger;
+}
+
+/**
+ * How a run parks a suspended host tool call (see
+ * `shared/src/ToolSuspend.ts`). Implemented by the scheduler per run.
+ */
+export interface HostToolWait {
+    /**
+     * Register a call before it is sent, so a settle NOTIFY arriving
+     * before the call parks is not lost.
+     */
+    expect(toolCallId: string): void;
+    /** Park the run until the host settled the call's wait. */
+    wait(toolCallId: string): Promise<void>;
+    /** Forget the call (answered or failed). */
+    release(toolCallId: string): void;
 }
 
 /**
@@ -126,6 +144,8 @@ export class HostToolsClient {
      * @param agentrunId Calling agentrun id, bound into every call.
      * @param toolCallOffloadingLimit Token threshold above which the
      *   host offloads a tool result to a scratch file.
+     * @param hostWait Parks the run while a suspended call waits. Absent
+     *   (catalog paths, tests) ⇒ tools can't suspend (the host refuses).
      * @returns The tool set plus the per-plugin, per-group and per-level maps.
      * @throws Error when the catalog fetch fails or returns a non-array body.
      */
@@ -133,6 +153,7 @@ export class HostToolsClient {
         eventId: string,
         agentrunId: string,
         toolCallOffloadingLimit: number,
+        hostWait?: HostToolWait,
     ): Promise<{
         tools: ToolSet;
         keysById: ReadonlyMap<string, ReadonlySet<string>>;
@@ -148,8 +169,14 @@ export class HostToolsClient {
             toolSet[entry.key] = tool({
                 description: entry.description,
                 inputSchema: jsonSchema(entry.inputSchema),
-                execute: async (args: unknown) =>
-                    this.invoke(entry.key, args, eventId, agentrunId, toolCallOffloadingLimit),
+                execute: async (args: unknown, options: unknown) =>
+                    this.call(
+                        entry.key,
+                        args,
+                        { eventId, agentrunId, toolCallOffloadingLimit },
+                        toolCallIdOf(options),
+                        hostWait,
+                    ),
             });
             levelsByKey.set(entry.key, entry.level);
             // The `core` sentinel is a registration handle, not an
@@ -238,6 +265,48 @@ export class HostToolsClient {
     }
 
     /**
+     * Run one call: invoke the tool and, while it answers with a
+     * suspension, park the run until the host settled the wait and ask
+     * the tool to resume.
+     *
+     * @param key Sanitized tool key.
+     * @param args Tool arguments as produced by the model.
+     * @param run Ids and result budget bound into every request.
+     * @param modelToolCallId The model's tool-call id, if the SDK passed one.
+     * @param hostWait Parks the run; absent ⇒ the call can't suspend.
+     * @returns The tool's success value, verbatim.
+     * @throws ToolError on transport faults or a failure body.
+     */
+    private async call(
+        key: string,
+        args: unknown,
+        run: RunBinding,
+        modelToolCallId: string | undefined,
+        hostWait: HostToolWait | undefined,
+    ): Promise<unknown> {
+        if (hostWait === undefined) {
+            return this.post(key, { args, ...run });
+        }
+        const toolCallId = modelToolCallId ?? randomUUID();
+        hostWait.expect(toolCallId);
+        try {
+            let body = await this.post(key, { args, ...run, toolCallId });
+            while (isSuspendedToolBody(body)) {
+                const waitId = body.suspended.waitId;
+                this.config.log.info(
+                    { tool: key, agentrunId: run.agentrunId, waitId },
+                    `agentrun ${run.agentrunId} waits for host tool ${key} (wait ${waitId})`,
+                );
+                await hostWait.wait(toolCallId);
+                body = await this.post(`${key}/resume`, { args, ...run, toolCallId, waitId });
+            }
+            return body;
+        } finally {
+            hostWait.release(toolCallId);
+        }
+    }
+
+    /**
      * POST the call to the gateway. The response body is the runner's
      * output verbatim: either the bare success value (which we return
      * straight to the AI SDK) or `{ok:false, code, message, status?}`
@@ -246,22 +315,14 @@ export class HostToolsClient {
      * `ToolError("Transport", …)` for the same reason: every failure
      * mode becomes a `tool-error` block in the agent's transcript.
      *
-     * @param key Sanitized tool key.
-     * @param args Tool arguments as produced by the model.
-     * @param eventId Originating event id.
-     * @param agentrunId Calling agentrun id.
-     * @param toolCallOffloadingLimit Result offloading threshold in tokens.
-     * @returns The tool's success value, verbatim.
+     * @param path Sanitized tool key, optionally followed by `/resume`.
+     * @param requestBody Request body: `args`, the run binding, `toolCallId`, `waitId`.
+     * @returns The tool's success value (or a suspension body), verbatim.
      * @throws ToolError on transport faults or a failure body.
      */
-    private async invoke(
-        key: string,
-        args: unknown,
-        eventId: string,
-        agentrunId: string,
-        toolCallOffloadingLimit: number,
-    ): Promise<unknown> {
-        const url = `${this.config.bastionUrl.replace(/\/$/, "")}/plugin-tools/${encodeURIComponent(key)}`;
+    private async post(path: string, requestBody: object): Promise<unknown> {
+        const [key, action] = path.split("/", 2) as [string, string | undefined];
+        const url = `${this.config.bastionUrl.replace(/\/$/, "")}/plugin-tools/${encodeURIComponent(key)}${action === undefined ? "" : `/${action}`}`;
         let res: Response;
         try {
             res = await fetch(url, {
@@ -270,7 +331,7 @@ export class HostToolsClient {
                     ...bastionAuthHeaders(this.config.bastionToken),
                     "content-type": "application/json",
                 },
-                body: JSON.stringify({ args, eventId, agentrunId, toolCallOffloadingLimit }),
+                body: JSON.stringify(requestBody),
             });
         } catch (err) {
             throw new ToolError(
@@ -304,6 +365,25 @@ export class HostToolsClient {
         }
         return body;
     }
+}
+
+/** Ids and result budget every request of one run carries. */
+interface RunBinding {
+    readonly eventId: string;
+    readonly agentrunId: string;
+    readonly toolCallOffloadingLimit: number;
+}
+
+/**
+ * @param options The AI SDK's tool-execution options.
+ * @returns The model's tool-call id, if present.
+ */
+function toolCallIdOf(options: unknown): string | undefined {
+    if (options === null || typeof options !== "object") {
+        return undefined;
+    }
+    const id = (options as { toolCallId?: unknown }).toolCallId;
+    return typeof id === "string" && id.length > 0 ? id : undefined;
 }
 
 /**

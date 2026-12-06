@@ -17,9 +17,9 @@
 
 ## Typical changes
 
-- **Switch the default model or add an alias:** `config_set inference.defaultModel` / `config_set inference.aliases.fast "<provider>/<model>"`. The provider needs an API key in the secret store (`inference/keys/<provider>`) — if it doesn't, the reload fails; ask the user to run `familiar secrets set inference/keys/<provider>` in a terminal (it applies by itself). Never ask for a key in the chat.
+- **Switch the default model or add an alias:** `config_set inference.defaultModel` / `config_set inference.aliases.fast "<provider>/<model>"`. The provider needs an API key in the secret store (`inference/keys/<provider>`) — if it doesn't, the reload fails; call `ask_secret` for `inference/keys/<provider>` (see SKILL.md → Secrets). Never ask for a key in a chat message.
 - **Allow sending mail:** `config_set mail.allowSend true` (optionally `mail.recipientWhitelist` as a list). Ask before loosening safety settings.
-- **Enable a plugin:** most plugins switch on when their group has the required keys. Example Telegram: the user stores the bot token with `familiar secrets set telegram/bot-token` in a terminal; you may set `telegram.authorizedUserId` (a number). After `config_reload` the report shows the plugin as restarted — or as failed, with the reason.
+- **Enable a plugin:** most plugins switch on when their group has the required keys. Example Telegram: the bot token goes into the secret store as `telegram/bot-token` through `ask_secret` (or `familiar secrets set telegram/bot-token` in a terminal); you may set `telegram.authorizedUserId` (a number). After `config_reload` the report shows the plugin as restarted — or as failed, with the reason.
 - **Turn a plugin feature off:** e.g. `config_set ms365.mail.polling false`.
 - **Remove a setting so the default applies:** `config_unset <key>`.
 

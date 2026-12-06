@@ -10,10 +10,11 @@ import chalk from "chalk";
 import { type ChatPromptFn, chatPrompt } from "./ChatPrompt.js";
 import { CLI_CHAT_BUILTINS, type ParsedInput, parseInput } from "./InputParser.js";
 import { RunRenderer } from "./RunRenderer.js";
+import { SecretPrompter } from "./SecretPrompter.js";
 
 /** Topic of plain cli-chat messages (direct handler calls carry their own). */
 export const CLI_CHAT_TOPIC = "chat:cli";
-const CLI_CHANNEL = "cli";
+export const CLI_CHANNEL = "cli";
 const ANSI_CLEAR_SCREEN = "\x1b[2J\x1b[H";
 const DAEMON_GOODBYE = "The daemon has stopped. Goodbye.";
 
@@ -114,12 +115,37 @@ export async function runRepl(ctx: HostContext, prompt: ChatPromptFn = chatPromp
         },
     );
 
+    // Secret requests (`ask_secret`) for the cli channel. During a turn
+    // they take the screen from the spinner right away (the run waits for
+    // the answer); while idle they bounce the prompt like a proactive
+    // message and are asked at the top of the next iteration.
+    const secrets = new SecretPrompter(ctx, {
+        channelId: CLI_CHANNEL,
+        onArrival: () => {
+            if (turnActive) {
+                void secrets.drain(renderer).catch((err: unknown) => {
+                    process.stderr.write(
+                        chalk.red(`[cli-chat] secret input failed: ${String(err)}\n`),
+                    );
+                });
+            } else {
+                promptAbort?.abort();
+            }
+        },
+    });
+    await secrets.start();
+
     try {
         while (!sessionAbort.signal.aborted) {
             // Create the interrupt handle before flushing so a message
             // arriving mid-flush aborts *this* iteration's prompt; its
             // on-mount aborted-check then bounces us straight back here.
             promptAbort = new AbortController();
+
+            // Ask open secret requests before mounting the chat prompt.
+            if (secrets.hasPending()) {
+                await secrets.drain();
+            }
 
             // Render anything queued while no prompt was active. Safe to
             // write to stdout now — no inquirer prompt is mounted yet.
@@ -203,6 +229,7 @@ export async function runRepl(ctx: HostContext, prompt: ChatPromptFn = chatPromp
             }
         }
     } finally {
+        secrets.stop();
         await unsubscribe().catch(() => {
             // Daemon-down is the dominant teardown failure here; swallow
             // so we don't paper over the goodbye line with a stack trace.
@@ -481,6 +508,19 @@ export async function runOneShot(
             return true;
         },
     );
+    // A secret request of this run (`ask_secret`) is asked right here on
+    // a terminal; without one it waits for an interactive cli-chat.
+    const secrets = isTty
+        ? new SecretPrompter(ctx, {
+              channelId: CLI_CHANNEL,
+              onArrival: () => {
+                  void secrets?.drain(renderer).catch((err: unknown) => {
+                      process.stderr.write(`[cli-chat] secret input failed: ${String(err)}\n`);
+                  });
+              },
+          })
+        : undefined;
+    await secrets?.start();
     try {
         const handle = await ctx.events.emit(buildNewEvent(parsed), {
             onAgentRun: (row) => renderer.agentRun(row),
@@ -509,6 +549,7 @@ export async function runOneShot(
             return 1;
         }
     } finally {
+        secrets?.stop();
         await unsubscribe().catch(() => {});
     }
 }

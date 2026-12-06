@@ -1,7 +1,5 @@
 NEXT:
 
-* Freigabefunktionen
-* Credential Safe
 * Web Browsing im Browser
 * OAuth Support 
 

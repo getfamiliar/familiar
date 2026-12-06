@@ -132,16 +132,54 @@ export interface ChatApprovalDecisionDto {
     readonly feedback?: string;
 }
 
+/**
+ * A request of the assistant for a secret value (`ask_secret`). The value
+ * the user enters goes to `POST /api/secret-requests/:id` and straight
+ * into the secret store — never into the chat.
+ */
+export interface ChatSecretRequestDto {
+    readonly id: string;
+    /** `pending`, or the final status (`stored`, `cancelled`, `expired`, `superseded`). */
+    readonly status: string;
+    /** Secret store name the value is written to. */
+    readonly secretName: string;
+    readonly title: string;
+    /** Markdown help, or null. */
+    readonly description: string | null;
+    /** JavaScript regular expression the whole value must match (`u` flag), or null. */
+    readonly pattern: string | null;
+    /** Whether an existing secret of that name is replaced. */
+    readonly isOverwrite: boolean;
+    /** ISO timestamps. */
+    readonly createdAt: string;
+    readonly expiresAt: string;
+    readonly settledBy: string | null;
+}
+
+/** Body of `POST /api/secret-requests/:id`. */
+export interface ChatSecretSubmitDto {
+    readonly value: string;
+}
+
+/** Answer of `POST /api/secret-requests/:id` and `…/cancel`. */
+export interface ChatSecretResultDto {
+    readonly isAccepted: boolean;
+    readonly message: string;
+}
+
 /** Server-sent events of `GET /api/events`. */
 export type ChatServerEvent =
-    /** First event of a stream: the turns in flight and the open approval requests. */
+    /** First event of a stream: the turns in flight and the open approval and secret requests. */
     | {
           readonly type: "snapshot";
           readonly turns: readonly ChatTurnDto[];
           readonly approvals: readonly ChatApprovalDto[];
+          readonly secretRequests: readonly ChatSecretRequestDto[];
       }
     /** An approval request was shown or settled (full state). */
     | { readonly type: "approval"; readonly approval: ChatApprovalDto }
+    /** A secret request was shown or settled (full state). */
+    | { readonly type: "secretRequest"; readonly secretRequest: ChatSecretRequestDto }
     /** A message was stored on the web channel (both roles). */
     | { readonly type: "message"; readonly message: ChatMessageDto }
     /** A turn changed (full state). */

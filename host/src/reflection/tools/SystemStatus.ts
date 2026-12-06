@@ -2,6 +2,8 @@ import { exec as execCb } from "node:child_process";
 import os from "node:os";
 import { promisify } from "node:util";
 import { escapeTableCell, type PluginTool, runTextTool } from "@getfamiliar/shared";
+import type { VaultStatus } from "../../secrets/SecretVault.js";
+import { describeUnlockMethod } from "../../secrets/unlock/DekMethods.js";
 import type { ReflectionToolsDeps } from "../ReflectionTools.js";
 import { collectThermalStatus } from "./ThermalStatus.js";
 
@@ -13,7 +15,8 @@ const DF_TIMEOUT_MS = 1500;
  * the host the daemon runs on: OS, CPU, memory, load average, daemon
  * uptime, `df` for the two paths the daemon depends on (data dir
  * and scratch dir), and temperature / throttling in plain language
- * (see {@link collectThermalStatus}). Single markdown table. Useful when "is the
+ * (see {@link collectThermalStatus}), and how the secret store is
+ * protected (see {@link formatSecretStoreRows}). Single markdown table. Useful when "is the
  * machine wedged?" is part of debugging.
  */
 export function buildSystemStatusTool(
@@ -25,7 +28,9 @@ export function buildSystemStatusTool(
             "Snapshot of the daemon host: OS / kernel / arch, CPU model + count + load " +
             "average, memory totals, daemon uptime, disk usage for the data and " +
             "scratch directories, and the host's temperature and whether it is currently " +
-            "throttled (thermally or by power policy / under-voltage). Returned as a " +
+            "throttled (thermally or by power policy / under-voltage), and how the secret " +
+            "store is protected (unlock mode, method such as TPM, locked or not, number of " +
+            "secrets and recovery keys — never names or values). Returned as a " +
             "single markdown table.",
         groups: ["reflection"],
         inputSchema: {
@@ -71,9 +76,48 @@ export function buildSystemStatusTool(
                 lines.push(`| Temperature | ${escapeTableCell(thermal.temperature)} |`);
                 lines.push(`| Throttling | ${escapeTableCell(thermal.throttling)} |`);
 
+                lines.push(...(await collectSecretStoreRows(deps)));
+
                 return `${lines.join("\n")}\n`;
             }, callCtx.toolRunContext),
     };
+}
+
+/**
+ * @param deps Reflection deps (secret store status reader).
+ * @returns The secret store's table rows, or one row saying why it is unavailable.
+ */
+async function collectSecretStoreRows(deps: ReflectionToolsDeps): Promise<string[]> {
+    try {
+        return formatSecretStoreRows(await deps.readSecretStoreStatus());
+    } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return [`| Secret store | unavailable: ${escapeTableCell(message)} |`];
+    }
+}
+
+/**
+ * Render the secret store status as `system_status` table rows: mode and
+ * method in plain language (or why it is locked), the number of secrets
+ * and of recovery keys, with a warning when there is none.
+ *
+ * @param status The vault status.
+ * @returns Markdown table rows.
+ */
+export function formatSecretStoreRows(status: VaultStatus): string[] {
+    const protection = `mode ${status.mode} — ${describeUnlockMethod(status.method)}`;
+    const state = status.isUnlocked
+        ? `${protection}, unlocked`
+        : `${protection}, locked: ${status.lockedReason ?? "unknown reason"}`;
+    const recovery =
+        status.recoveryKeyCount === 0
+            ? "none — without one the store is lost on hardware failure or a forgotten passphrase"
+            : String(status.recoveryKeyCount);
+    return [
+        `| Secret store | ${escapeTableCell(state)} |`,
+        `| Secrets | ${status.secretCount} stored |`,
+        `| Recovery keys | ${recovery} |`,
+    ];
 }
 
 interface DfRow {

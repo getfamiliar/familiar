@@ -5,6 +5,7 @@ import { StoredFiles } from "@/components/file-chip";
 import { Markdown } from "@/components/markdown";
 import { MessageActions } from "@/components/message-actions";
 import { PromptForm } from "@/components/prompt-form";
+import { SecretRequestCard } from "@/components/secret-request-card";
 import { TurnTrace } from "@/components/turn-trace";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -289,6 +290,14 @@ export function Chat({ apiBase }: { readonly apiBase: string }) {
                         onDecide={(decision, feedback) =>
                             chat.decideApproval(approval.id, decision, feedback)
                         }
+                    />
+                ))}
+                {chat.secretRequests.map((request) => (
+                    <SecretRequestCard
+                        key={request.id}
+                        request={request}
+                        onSubmit={(value) => chat.submitSecret(request.id, value)}
+                        onCancel={() => chat.cancelSecret(request.id)}
                     />
                 ))}
                 <PromptForm

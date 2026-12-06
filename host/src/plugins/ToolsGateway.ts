@@ -6,11 +6,16 @@ import {
     DEFAULT_TOOL_CALL_OFFLOADING_LIMIT,
     EventBus,
     type EventRow,
+    isToolSuspension,
     type Logger,
+    type PluginToolCallContext,
     type PostgresConnection,
     scratchSpillFileName,
     ToolError,
     type ToolRunContext,
+    type ToolSuspension,
+    ToolWaitBus,
+    toolSuspension,
 } from "@getfamiliar/shared";
 import type { Bastion, BastionModule } from "../bastion/Bastion.js";
 import type { PluginToolsRegistry, RegisteredPluginTool } from "./ToolsRegistry.js";
@@ -58,6 +63,11 @@ export interface PluginToolsGatewayConfig {
  *   verbatim (success body = bare result) or `{ ok: false, code,
  *   message, status? }` on a thrown `ToolError`. HTTP 200 throughout;
  *   reserve 5xx for transport faults.
+ * - A tool that suspends (returns `await ctx.suspend()`) answers
+ *   `{ suspended: { waitId } }`; the container parks the run until the
+ *   wait is settled and then POSTs `/plugin-tools/<key>/resume` with the
+ *   invoke body plus `waitId`, which calls the tool's `resume`. Calls
+ *   carry the model's `toolCallId` so the wait can name the parked call.
  * - Authentication is the bastion's shared-token check (in
  *   `HttpServer`), same as `/mcp/` and `/llm/`; past it, the agent
  *   container and host-side CLI commands are the expected clients.
@@ -110,7 +120,16 @@ export class PluginToolsGateway implements BastionModule {
             replyHttpError(res, 405, "POST /plugin-tools/<key> only");
             return;
         }
-        await this.invoke(req, res, tool);
+        const action = slashIdx === -1 ? "" : trimmed.slice(slashIdx + 1).replace(/\/+$/, "");
+        if (action === "") {
+            await this.invoke(req, res, tool, "execute");
+            return;
+        }
+        if (action === "resume") {
+            await this.invoke(req, res, tool, "resume");
+            return;
+        }
+        replyHttpError(res, 404, `unknown plugin tool action "${action}"`);
     }
 
     /**
@@ -150,6 +169,7 @@ export class PluginToolsGateway implements BastionModule {
         req: IncomingMessage,
         res: ServerResponse,
         tool: RegisteredPluginTool,
+        mode: "execute" | "resume",
     ): Promise<void> {
         let body: InvokeBody;
         try {
@@ -213,9 +233,64 @@ export class PluginToolsGateway implements BastionModule {
             return;
         }
 
+        const toolCallId =
+            typeof body.toolCallId === "string" && body.toolCallId.length > 0
+                ? body.toolCallId
+                : undefined;
+        const waits = new ToolWaitBus(connection);
+        const suspend =
+            toolCallId === undefined
+                ? undefined
+                : async (): Promise<ToolSuspension> => {
+                      const wait = await waits.create({
+                          agentrunId: agentrun.id,
+                          toolCallId,
+                          tool: tool.key,
+                      });
+                      return toolSuspension(wait.id);
+                  };
+
         try {
-            const result = await executeRegisteredTool(tool, body.args, event, agentrun, limit);
+            let result: unknown;
+            if (mode === "execute") {
+                result = await executeRegisteredTool(tool, body.args, event, agentrun, limit, {
+                    suspend,
+                });
+            } else {
+                const waitId = typeof body.waitId === "string" ? body.waitId : "";
+                const wait = waitId.length > 0 ? await waits.get(waitId) : undefined;
+                if (
+                    wait === undefined ||
+                    wait.agentrunId !== agentrun.id ||
+                    wait.tool !== tool.key
+                ) {
+                    replyFailureBody(
+                        res,
+                        "BadRequest",
+                        `tool wait ${waitId || "(none)"} does not belong to a call of ${tool.key} by agentrun ${agentrun.id}`,
+                    );
+                    return;
+                }
+                result = await resumeRegisteredTool(
+                    tool,
+                    waitId,
+                    body.args,
+                    event,
+                    agentrun,
+                    limit,
+                    {
+                        suspend,
+                    },
+                );
+            }
             res.writeHead(200, { "content-type": "application/json" });
+            if (isToolSuspension(result)) {
+                callLog.info(
+                    `host tool ${tool.key} suspended its call ${toolCallId ?? "?"} of agentrun ${agentrun.id} on wait ${result.waitId}`,
+                );
+                res.end(JSON.stringify({ suspended: { waitId: result.waitId } }));
+                return;
+            }
             res.end(JSON.stringify(result ?? {}));
         } catch (err) {
             if (err instanceof ToolError) {
@@ -253,15 +328,77 @@ export async function executeRegisteredTool(
     event: EventRow,
     agentrun: AgentRunRow,
     limit: number,
+    options: CallOptions = {},
 ): Promise<unknown> {
+    return tool.execute(args, buildCallContext(tool, event, agentrun, limit, options));
+}
+
+/**
+ * Continue a suspended call of a registered host tool (see
+ * `PluginTool.resume`).
+ *
+ * @param tool The registered tool.
+ * @param waitId The settled wait the call was parked on.
+ * @param args The call's original arguments.
+ * @param event The event the calling run belongs to.
+ * @param agentrun The calling agentrun.
+ * @param limit Inline result budget in tokens.
+ * @param options Per-call options (suspension support).
+ * @returns The tool's result, or a further suspension.
+ * @throws ToolError `ResumeUnsupported` for a tool without `resume`, or whatever `resume` throws.
+ */
+export async function resumeRegisteredTool(
+    tool: RegisteredPluginTool,
+    waitId: string,
+    args: unknown,
+    event: EventRow,
+    agentrun: AgentRunRow,
+    limit: number,
+    options: CallOptions = {},
+): Promise<unknown> {
+    if (tool.resume === undefined) {
+        throw new ToolError(
+            "ResumeUnsupported",
+            `Tool "${tool.key}" suspended a call but cannot resume it (it has no resume function).`,
+        );
+    }
+    return tool.resume(waitId, args, buildCallContext(tool, event, agentrun, limit, options));
+}
+
+/** Per-call options of {@link executeRegisteredTool} / {@link resumeRegisteredTool}. */
+export interface CallOptions {
+    /**
+     * Persists a tool wait for this call. Absent where a call can't be
+     * parked (approval-gate executions, calls without a tool-call id):
+     * `ctx.suspend()` then throws.
+     */
+    readonly suspend?: () => Promise<ToolSuspension>;
+}
+
+/** Build the {@link PluginToolCallContext} of one call. */
+function buildCallContext(
+    tool: RegisteredPluginTool,
+    event: EventRow,
+    agentrun: AgentRunRow,
+    limit: number,
+    options: CallOptions,
+): PluginToolCallContext {
     const callLog = tool.log.child({ tool: tool.key, eventId: event.id, agentrunId: agentrun.id });
-    return tool.execute(args, {
+    return {
         event,
         agentrun,
         host: tool.hostContext,
         log: callLog,
         toolRunContext: buildHostToolRunContext(tool.hostContext, event.id, limit),
-    });
+        suspend:
+            options.suspend ??
+            (async () => {
+                throw new ToolError(
+                    "SuspendUnsupported",
+                    `Tool "${tool.key}" can't wait here (this call can't be parked); it was refused.`,
+                );
+            }),
+    };
 }
 
 /** Wire-level success body is the runner output verbatim — no envelope. */
@@ -289,6 +426,10 @@ interface InvokeBody {
     readonly eventId: unknown;
     readonly agentrunId: unknown;
     readonly toolCallOffloadingLimit?: unknown;
+    /** The model's tool-call id; required for a call that may suspend. */
+    readonly toolCallId?: unknown;
+    /** `…/resume` only: the settled wait. */
+    readonly waitId?: unknown;
 }
 
 /**

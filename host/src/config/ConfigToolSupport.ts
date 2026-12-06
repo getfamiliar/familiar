@@ -37,14 +37,14 @@ export const CONFIG_TOOL_GROUP = "config";
  *
  * @param what Human description of the target (e.g. `config key telegram.botToken`).
  * @param secretName When the value belongs in the secret store: its name
- *   there (the user stores it with `familiar secrets set <name>`).
+ *   there (the user enters it through `ask_secret` or `familiar secrets set <name>`).
  * @returns The tool error to throw.
  */
 export function secretRefusedError(what: string, secretName?: string): ToolError {
     const howToEnter =
         secretName === undefined
             ? "Ask the user to enter it with `familiar config set` in a terminal (or by editing the file), then call config_reload."
-            : `Ask the user to run \`familiar secrets set ${secretName}\` in a terminal (it applies to the running daemon by itself); never ask for the value in the chat.`;
+            : `Call ask_secret with name "${secretName}" (the user types it into their chat UI and you never see it), or ask the user to run \`familiar secrets set ${secretName}\` in a terminal; either applies to the running daemon by itself. Never ask for the value in a chat message.`;
     return new ToolError(
         "SecretValue",
         `${what} is a secret; secrets never pass through the agent. ${howToEnter}`,

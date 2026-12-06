@@ -51,3 +51,5 @@ A chat plugin connects its channel through `ctx.approvals` (`shared/src/Plugin.t
 - `listPending()` — open requests as views.
 
 Pass `replyToMessageRef` (same format as your `send` returned) and `chatSender` on chat events, so replies to a request decide it and the decider is recorded.
+
+Secret input (`ask_secret`, see [secrets.md](secrets.md#entering-values)) uses the same routing (chat run → its own channel, anything else → `core.defaultChatChannel`, redirected channels → default) and the same parking of the run, but its own plugin surface `ctx.secretInput`. Only channels served by the familiar host itself may register there.

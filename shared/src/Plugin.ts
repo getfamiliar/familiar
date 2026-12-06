@@ -15,11 +15,13 @@ import type { MailApi } from "./Mail.js";
 import type { MailStyleTemplate } from "./MailStyleTemplate.js";
 import type { ModelMetaData, ModelProviderDescriptor } from "./ModelMetaData.js";
 import type { ScratchFile } from "./Scratch.js";
+import type { SecretInputApi } from "./SecretInput.js";
 import type { SecretsApi } from "./Secrets.js";
 import type { StepResultRow } from "./StepResult.js";
 import type { StorageApi } from "./Storage.js";
 import type { ToolLevel } from "./ToolLevel.js";
 import type { ToolRunContext } from "./ToolRunner.js";
+import type { ToolSuspension, ToolWaitsApi } from "./ToolSuspend.js";
 import type { WebApi, WebUi } from "./WebAuth.js";
 import type { WebMenuContribution } from "./WebMenu.js";
 import type { WebPluginUi } from "./WebPlugin.js";
@@ -568,6 +570,16 @@ export interface HostContext {
      */
     readonly secrets: SecretsApi;
     /**
+     * Secret input (see `docs/secrets.md` → "Entry via chat"): a chat
+     * plugin registers how its channel asks the user for a secret value
+     * and hands the entered value to the host through `submit`. Only for
+     * channels the familiar host serves itself (web chat, CLI) — never a
+     * third-party messenger.
+     */
+    readonly secretInput: SecretInputApi;
+    /** Wake parked tool calls of suspending tools (see {@link PluginToolCallContext.suspend}). */
+    readonly toolWaits: ToolWaitsApi;
+    /**
      * Read the per-mailbox style template the user (or the
      * extract-style handler) wrote at `data/mail/templates/<mailbox>/<name>.json`.
      * Used by mail provider implementations at send time to inject the
@@ -729,6 +741,19 @@ export interface PluginTool<TInput = unknown, TOutput = unknown> {
      */
     execute(args: TInput, ctx: PluginToolCallContext): Promise<TOutput>;
     /**
+     * Continue a call that {@link execute} suspended (it returned
+     * `await ctx.suspend()`), after the host settled the wait through
+     * `ctx.toolWaits.settle(waitId)`. Returns the result the agent sees,
+     * suspends again, or throws a `ToolError`. Required for every tool
+     * that suspends (whose `TOutput` then includes {@link ToolSuspension});
+     * see `docs/agent-tools.md` → "Suspending host tools".
+     *
+     * @param waitId The settled wait.
+     * @param args The call's original arguments.
+     * @param ctx Call context of the resumed call.
+     */
+    resume?(waitId: string, args: TInput, ctx: PluginToolCallContext): Promise<TOutput>;
+    /**
      * Curated tool groups this tool joins, in addition to its
      * identity-derived auto-group (the plugin id). Every name in the
      * array becomes a group that resolves to a union of every tool
@@ -793,6 +818,17 @@ export interface PluginToolCallContext {
      * container.
      */
     readonly toolRunContext: ToolRunContext;
+    /**
+     * Suspend this call instead of blocking it: persists a tool wait and
+     * returns the marker {@link PluginTool.execute} (or `resume`) must
+     * return. The container parks the run (no slot, no step timer) until
+     * someone calls `ctx.toolWaits.settle(suspension.waitId)`; then the
+     * tool's `resume` answers. Throws a `ToolError` where a call can't be
+     * suspended (e.g. a call the approval gate executes).
+     *
+     * @returns The suspension to return.
+     */
+    suspend(): Promise<ToolSuspension>;
 }
 
 /**

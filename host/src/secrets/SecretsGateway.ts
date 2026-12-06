@@ -158,16 +158,27 @@ export class SecretsGateway implements BastionModule {
 
     /** @returns Whether the admin token header matches (constant time). */
     private isAuthorized(req: IncomingMessage): boolean {
-        const presented = req.headers[SECRETS_ADMIN_TOKEN_HEADER];
-        if (typeof presented !== "string") {
-            return false;
-        }
-        const presentedBuffer = Buffer.from(presented, "utf8");
-        return (
-            presentedBuffer.length === this.expectedToken.length &&
-            timingSafeEqual(presentedBuffer, this.expectedToken)
-        );
+        return hasSecretsAdminToken(req, this.expectedToken);
     }
+}
+
+/**
+ * Check the secrets admin token of a request in constant time.
+ *
+ * @param req The request.
+ * @param expectedToken This run's admin token, as UTF-8 bytes.
+ * @returns Whether {@link SECRETS_ADMIN_TOKEN_HEADER} matches.
+ */
+export function hasSecretsAdminToken(req: IncomingMessage, expectedToken: Buffer): boolean {
+    const presented = req.headers[SECRETS_ADMIN_TOKEN_HEADER];
+    if (typeof presented !== "string") {
+        return false;
+    }
+    const presentedBuffer = Buffer.from(presented, "utf8");
+    return (
+        presentedBuffer.length === expectedToken.length &&
+        timingSafeEqual(presentedBuffer, expectedToken)
+    );
 }
 
 /** Write a JSON response. */

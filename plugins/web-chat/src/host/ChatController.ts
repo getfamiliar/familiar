@@ -1,7 +1,11 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { Readable } from "node:stream";
-import { contentTypeForFile, type WebUiEnv } from "@getfamiliar/shared";
+import {
+    contentTypeForFile,
+    SECRET_INPUT_MAX_VALUE_BYTES,
+    type WebUiEnv,
+} from "@getfamiliar/shared";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
@@ -9,6 +13,8 @@ import type { ChatUpload } from "./ChatFiles.js";
 import { type ChatDownload, type ChatHub, ChatInputError, MAX_HISTORY_PAGE } from "./ChatHub.js";
 import {
     type ChatApprovalDecisionDto,
+    type ChatSecretResultDto,
+    type ChatSecretSubmitDto,
     type ChatServerEvent,
     MAX_UPLOAD_BYTES,
 } from "./ChatProtocol.js";
@@ -38,6 +44,9 @@ export interface PageAssetHandler {
  * - `GET  /api/files/:eventId/:name` — download a file of an event's scratch folder
  * - `GET  /api/handlers` — slash paths for autocompletion
  * - `POST /api/approvals/:id` — decide an approval request: `{ decision, feedback? }`
+ * - `POST /api/secret-requests/:id` — enter a requested secret: `{ value }` (200, or 422 with
+ *   `{ isAccepted: false, message }`); the value goes to the secret store, never into the chat
+ * - `POST /api/secret-requests/:id/cancel` — decline a secret request
  * - `GET  /api/events` — server-sent events (`snapshot`, `message`, `turn`)
  * - `GET  /page/*` — the page module
  *
@@ -123,6 +132,49 @@ export function buildChatController(hub: () => ChatHub, page: PageAssetHandler):
             { isRecorded: result.isRecorded, message: result.message },
             result.isRecorded ? 200 : 409,
         );
+    });
+
+    // The body carries a secret: it is read here, handed to the host and
+    // dropped — never logged, echoed or stored by the web chat.
+    app.post(
+        "/api/secret-requests/:id",
+        bodyLimit({
+            maxSize: SECRET_INPUT_MAX_VALUE_BYTES * 2 + 1024,
+            onError: (c) => c.json({ isAccepted: false, message: "The value is too long." }, 413),
+        }),
+        async (c) => {
+            let body: Partial<ChatSecretSubmitDto>;
+            try {
+                body = (await c.req.json()) as Partial<ChatSecretSubmitDto>;
+            } catch {
+                return c.json(
+                    { isAccepted: false, message: "expected a JSON body { value }" },
+                    400,
+                );
+            }
+            if (typeof body.value !== "string") {
+                return c.json({ isAccepted: false, message: "value must be a string" }, 400);
+            }
+            const result = await hub().submitSecret(
+                c.req.param("id"),
+                body.value,
+                c.get("principal").login,
+            );
+            const answer: ChatSecretResultDto = {
+                isAccepted: result.isAccepted,
+                message: result.message,
+            };
+            return c.json(answer, result.isAccepted ? 200 : 422);
+        },
+    );
+
+    app.post("/api/secret-requests/:id/cancel", async (c) => {
+        const result = await hub().cancelSecret(c.req.param("id"), c.get("principal").login);
+        const answer: ChatSecretResultDto = {
+            isAccepted: result.isAccepted,
+            message: result.message,
+        };
+        return c.json(answer, result.isAccepted ? 200 : 409);
     });
 
     app.get("/api/events", (c) =>

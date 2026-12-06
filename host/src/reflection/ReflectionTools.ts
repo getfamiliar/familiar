@@ -1,4 +1,5 @@
 import type { PluginTool, PostgresConnection } from "@getfamiliar/shared";
+import type { VaultStatus } from "../secrets/SecretVault.js";
 import { buildAgentrunReportTool } from "./tools/AgentrunReport.js";
 import { buildAgentrunSyspromptTool } from "./tools/AgentrunSysprompt.js";
 import { buildEventListTool } from "./tools/EventList.js";
@@ -29,6 +30,8 @@ export interface ReflectionToolsDeps {
     readonly logsDir: string;
     /** Absolute host path of the scratch root that mounts at `/scratch` in the agent container. */
     readonly scratchDir: string;
+    /** Status of the secret store (mode, method, counts — never names or values), for `system_status`. */
+    readonly readSecretStoreStatus: () => Promise<VaultStatus>;
 }
 
 /**

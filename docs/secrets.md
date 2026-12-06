@@ -24,7 +24,7 @@ The store protects against leaks of data at rest (a database dump, a backup, a c
 | `reboot` | passphrase once after every system restart | data key cached in 1. the user's kernel keyring (`keyctl`) 2. a file in `$XDG_RUNTIME_DIR` (tmpfs) 3. process RAM only (passphrase after every service start) |
 | `none` | never | key file `config/secrets.key` |
 
-The method is chosen once, after a successful trial run (wrap, unwrap, compare), and recorded; later starts don't renegotiate it. Only `familiar secrets rewrap` changes mode or method. `systemd-creds --user` needs systemd 256 or newer.
+The method is chosen once, after a successful trial run (wrap, unwrap, compare), and recorded (`familiar secrets status` shows it; the assistant sees mode, method, lock state and the number of secrets and recovery keys — never names or values — through its `system_status` tool); later starts don't renegotiate it. Only `familiar secrets rewrap` changes mode or method. `systemd-creds --user` needs systemd 256 or newer.
 
 In mode `reboot` a service restart takes the data key from the cache; after a system restart the cache is empty and the store is locked. **While the store is locked, the daemon starts only Postgres and the unlock endpoint** — workspace sync, plugins, inference, the agent container and the web UI wait. Unlock with `familiar secrets unlock` (passphrase or a recovery key); the daemon then continues starting. There is deliberately no unlock in the web UI or the chat.
 
@@ -54,7 +54,7 @@ All commands run on the host under `familiar secrets` and work without a running
 | `unlock` | Mode `reboot`: unlock with the passphrase or a recovery key (the first unlock sets the passphrase). With a running daemon the input goes to its unlock endpoint, which also starts the waiting plugins; otherwise the CLI puts the data key into the cache |
 | `lock` | Mode `reboot`: remove the data key from the cache and RAM |
 | `passphrase` | Mode `reboot`: change the passphrase |
-| `list [prefix]` | Names, approval and label |
+| `list [prefix] [--all]` | Names, approval and label. Names deeper than three levels are grouped per folder with their count, shown as `whatsapp/user/keys/*`; a folder as prefix opens it one level further, `--all` lists every name |
 | `set <name> [--approval never\|first_use\|always] [--label …]` | Create or replace an entry |
 | `delete <name>` | Delete an entry |
 | `show <name>` | Print the plaintext (asks first, logged) |
@@ -124,7 +124,24 @@ Each entry has an approval policy, the only per-secret protection beyond encrypt
 | `first_use` | one approval per actor, remembered in RAM until the host restarts |
 | `always` | approval on every read |
 
-The approval gate isn't built yet. Until it is, `first_use` and `always` are granted automatically — like agent tools of level `approval` — and the access log records `auto-approved: approval gate not implemented`. Values are only ever entered through the CLI (later also the web UI), never through the chat: they would end up in the model context, logs and the messenger history.
+The approval gate isn't built yet. Until it is, `first_use` and `always` are granted automatically — like agent tools of level `approval` — and the access log records `auto-approved: approval gate not implemented`.
+
+## Entering values
+
+Values are never typed into a chat message: they would end up in the model context, logs and the messenger history. There are two ways in:
+
+- **CLI:** `familiar secrets set <name>` (hidden prompt or stdin).
+- **Chat input (`ask_secret`):** the assistant asks for a secret with the core tool `ask_secret` (`name`, required `title`, optional markdown `description`, optional regex `pattern` the whole value must match). The chat shows a dedicated input: a password card in the web chat, a masked prompt in `familiar cli-chat`. The value goes straight from that input to the host, which writes it under `name` (actor `host:secret-input`, label = title) and applies it like `familiar secrets set`. The assistant only learns whether it was stored or the user cancelled.
+
+How `ask_secret` behaves:
+
+- **Who may call it:** the tool is `privileged`; any valid name may be written, and the input says when it replaces an existing secret.
+- **Where it asks:** a chat run asks in its own chat; any other run (cron, mail handler) asks on `core.defaultChatChannel`.
+- **Supported chats:** only chats the familiar host serves itself (web chat, cli-chat) take secret input. Telegram, WhatsApp and other messengers deliberately don't, because the value would sit on the messenger's servers. There the tool fails with `SecretInputUnsupported`, and the assistant asks you to switch to the web chat or cli-chat, or to run `familiar secrets set`.
+- **cli-chat:** the request waits until an interactive `familiar cli-chat` is open. The value reaches the daemon through the bastion's `/secret-input/` gateway, which needs the secrets admin token from `tmp/`, so the agent container can't use it.
+- **While waiting:** the asking run is parked without holding a slot, as with an approval. The request expires after `approval.ttl` (default 6h).
+- **Pattern:** a value that doesn't match the pattern is refused and the input stays open. An empty value or Ctrl-C (CLI), or **Cancel** (web), declines.
+- **Audit:** the request (never the value) is kept in `secret_input_requests` with who settled it (`settled_by`). The write itself appears in `secret_access_log`.
 
 ## For plugin authors
 
@@ -147,4 +164,5 @@ export default definePlugin({
 - `get` returns a `SecretValue`; `toString()`, `toJSON()` and `util.inspect` render `[secret]`, so a value that slips into a log line doesn't leak.
 - `get` throws `SecretsLockedError` / `SecretNotFoundError` / `SecretAccessDeniedError`, each naming the secret.
 - Plugins start only after the store is unlocked, so `ctx.secrets` works from `start` on.
+- A chat plugin can offer secret input on its channel with `ctx.secretInput.registerChannel(channelId, { show, close })` and hand the entered value to `ctx.secretInput.submit` (or `cancel`). `listPending` / `subscribe` list and watch the channel's requests; `subscribe` works through the database, so a separate CLI process can use it. Never register a channel of a third-party messenger, and never log, echo or store the value.
 - A plugin that backs the store with an external manager (1Password, Bitwarden) implements `SecretProvider` and calls `ctx.secrets.registerProvider` in `prepare()`. Exactly one provider is active (`secrets.provider`); approval and the access log stay in the broker. Selecting a provider other than `builtin` isn't supported yet.

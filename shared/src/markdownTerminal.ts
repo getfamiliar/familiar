@@ -364,10 +364,14 @@ function buildRenderer(width: number) {
             if (terminalSupportsHyperlinks) {
                 return hyperlink(STYLE.link(text || href), href);
             }
-            if (text && text !== href) {
-                return `${STYLE.link(text)} (${chalk.dim(href)})`;
+            // An autolink (bare `a@b.de` / `www.x.de`, or `<…>`) already
+            // shows its target; marked only adds `mailto:` / `http://` to
+            // the href, so appending it would print the address twice.
+            const isAutolink = token.raw === token.text || token.raw === `<${token.text}>`;
+            if (!text || text === href || isAutolink) {
+                return STYLE.link(text || href);
             }
-            return STYLE.link(href);
+            return `${STYLE.link(text)} (${chalk.dim(href)})`;
         },
         image(token: Tokens.Image): string {
             return `![${token.text}](${token.href})`;

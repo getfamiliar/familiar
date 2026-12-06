@@ -77,8 +77,10 @@ import { PluginHost } from "../plugins/PluginHost.js";
 import { loadPlugins } from "../plugins/PluginLoader.js";
 import { PluginToolsGateway } from "../plugins/ToolsGateway.js";
 import { PluginToolsRegistry } from "../plugins/ToolsRegistry.js";
-import { DaemonReloader } from "../reload/DaemonReloader.js";
+import { DaemonReloader, renderReloadReport } from "../reload/DaemonReloader.js";
 import { ReloadGateway } from "../reload/ReloadGateway.js";
+import { SecretInputGateway } from "../secret-input/SecretInputGateway.js";
+import { buildSecretInputTools } from "../secret-input/SecretInputTools.js";
 import { BUILTIN_SECRET_PROVIDER_ID } from "../secrets/BuiltinSecretProvider.js";
 import { syncRecoveryKeyBanner } from "../secrets/RecoveryKeyBanner.js";
 import { hostSecrets, readOptionalSecret, readProviderId } from "../secrets/SecretStore.js";
@@ -521,11 +523,25 @@ export const startCommand = defineCommand({
                 log: log.child({ component: "approval-gateway" }),
             });
 
+            // Secret input (`ask_secret`): values entered in this daemon's
+            // chats (or handed in by `familiar cli-chat` through the admin-
+            // token gateway) are written here and applied like
+            // `familiar secrets set`.
+            pluginHost.secretInput.attachDaemon(async (secretName) =>
+                renderReloadReport(await reloader.reload({ changedSecrets: [secretName] })),
+            );
+            const secretInputGateway = new SecretInputGateway({
+                service: pluginHost.secretInput,
+                adminToken: secretsAdminToken,
+                log: log.child({ component: "secret-input-gateway" }),
+            });
+
             for (const module of [
                 reverseProxy,
                 mcpGateway,
                 pluginToolsGateway,
                 approvalGateway,
+                secretInputGateway,
                 containerToolsGateway,
                 promptGateway,
                 modelMetadataGateway,
@@ -613,6 +629,7 @@ export const startCommand = defineCommand({
                     sessions: webSessions,
                     proxies: pluginHost.trustedProxies,
                 }),
+                ...buildSecretInputTools({ service: pluginHost.secretInput }),
                 ...buildWorkspaceUpdateTools({
                     updater: workspaceUpdater,
                     isAutoUpdateEnabled: () => config.getBool("core.autoUpdate", true),
@@ -622,6 +639,7 @@ export const startCommand = defineCommand({
             // Approval channels are registered now: expire what ran out
             // while the daemon was down and deliver what is still queued.
             pluginHost.approvals.start();
+            pluginHost.secretInput.start();
 
             // Optional: a bind failure (port in use, privileged port) is
             // logged and the daemon keeps running; fix webserver.* and run
@@ -654,6 +672,9 @@ export const startCommand = defineCommand({
                 storage: pluginHost.storageProviders,
                 approvals: pluginHost.approvals,
                 approvalChannels: pluginHost.approvalChannels,
+                secretInput: pluginHost.secretInput,
+                secretInputChannels: pluginHost.secretInputChannels,
+                secretInputDaemon: pluginHost.secretInputDaemon,
                 secretBroker: pluginHost.secretStore.broker,
                 secretProviders: pluginHost.secretStore.providers,
                 secretPatterns: [],
@@ -810,6 +831,7 @@ export const startCommand = defineCommand({
                     );
                     workspaceMergeCoordinator?.stop();
                     pluginHost.approvals.stop();
+                    pluginHost.secretInput.stop();
                     await safeStop(log, "chat compactor", () => chatCompactor.stop());
                     await safeStop(log, "cron scheduler", () => cronScheduler.stop());
                     await safeStop(log, "workspace watcher", () => workspaceWatcher.stop());

@@ -6,6 +6,7 @@ import {
     prettyStdoutStream,
     SECRET_APPROVALS,
     type SecretApproval,
+    type SecretInfo,
     writeMarkdown,
 } from "@getfamiliar/shared";
 import { confirm, password } from "@inquirer/prompts";
@@ -14,6 +15,11 @@ import { type Bootstrap, bootstrap } from "../Bootstrap.js";
 import { renderReloadReport } from "../reload/DaemonReloader.js";
 import { requestDaemonReload } from "../reload/ReloadClient.js";
 import { syncRecoveryKeyBanner } from "../secrets/RecoveryKeyBanner.js";
+import {
+    groupSecretListing,
+    SECRET_LIST_GROUP_DEPTH,
+    type SecretListingRow,
+} from "../secrets/SecretListing.js";
 import { createSecretStore, type SecretStore } from "../secrets/SecretStore.js";
 import type { AccessLogEntry } from "../secrets/SecretStoreDb.js";
 import { ensureCliUnlocked, openCliDatabase } from "../secrets/SecretsCliSupport.js";
@@ -336,31 +342,65 @@ const passphraseCommand = defineCommand({
 });
 
 const listCommand = defineCommand({
-    meta: { name: "list", description: "List secret names, approval and label (never values)." },
+    meta: {
+        name: "list",
+        description: `List secret names, approval and label (never values). Names deeper than ${SECRET_LIST_GROUP_DEPTH} levels are grouped per folder; pass a folder as prefix to open it.`,
+    },
     args: {
         prefix: {
             type: "positional",
             required: false,
-            description: "Only names starting with this prefix.",
+            description:
+                "Only names starting with this prefix, e.g. a folder like whatsapp/user/keys/.",
+        },
+        all: {
+            type: "boolean",
+            description: "List every name on its own row instead of grouping deep folders.",
+            default: false,
         },
         raw: RAW_ARG,
     },
     async run({ args }) {
         await withSecrets(async (context) => {
-            const prefix = args.prefix === undefined ? undefined : String(args.prefix);
+            // A trailing `*` is accepted so a grouped row (`whatsapp/user/keys/*`) can be pasted as is.
+            const prefix =
+                args.prefix === undefined ? undefined : String(args.prefix).replace(/\*$/, "");
             const secrets = await context.store.broker.forActor(CLI_ACTOR, "any").list(prefix);
-            writeMarkdown(
-                secrets.length === 0
-                    ? "No secrets."
-                    : markdownTable(
-                          ["Name", "Approval", "Label"],
-                          secrets.map((info) => [info.name, info.approval, info.label ?? ""]),
-                      ),
-                { raw: args.raw },
-            );
+            writeMarkdown(renderSecretList(secrets, prefix, args.all), { raw: args.raw });
         });
     },
 });
+
+/**
+ * @param secrets The listed secrets.
+ * @param prefix The prefix they were filtered by, if any.
+ * @param isListingAll Whether to show every name instead of grouping deep folders.
+ * @returns Markdown table of the secrets (folders with their count), or a notice when empty.
+ */
+function renderSecretList(
+    secrets: readonly SecretInfo[],
+    prefix: string | undefined,
+    isListingAll: boolean,
+): string {
+    if (secrets.length === 0) {
+        return "No secrets.";
+    }
+    const rows: SecretListingRow[] = isListingAll
+        ? secrets.map((info) => ({ kind: "secret", info }))
+        : groupSecretListing(secrets, prefix);
+    const table = markdownTable(
+        ["Name", "Approval", "Label"],
+        rows.map((row) =>
+            row.kind === "secret"
+                ? [row.info.name, row.info.approval, row.info.label ?? ""]
+                : [`${row.folder}*`, row.approval, `${row.count} secrets`],
+        ),
+    );
+    if (!rows.some((row) => row.kind === "folder")) {
+        return table;
+    }
+    return `${table}\n\n\`<folder>/*\` rows group deeper names: \`familiar secrets list <folder>/\` opens one, \`--all\` lists every name.`;
+}
 
 const setCommand = defineCommand({
     meta: {

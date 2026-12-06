@@ -242,6 +242,20 @@ export {
 } from "./Schema.js";
 export { isHiddenScratchFile, type ScratchFile, scratchSpillFileName } from "./Scratch.js";
 export {
+    isSecretInputMatch,
+    SECRET_INPUT_CHANGED_CHANNEL,
+    SECRET_INPUT_MAX_PATTERN_CHARS,
+    SECRET_INPUT_MAX_VALUE_BYTES,
+    SECRET_INPUT_STATUSES,
+    type SecretInputApi,
+    type SecretInputCancellation,
+    type SecretInputChannel,
+    type SecretInputResult,
+    type SecretInputStatus,
+    type SecretInputSubmission,
+    type SecretInputView,
+} from "./SecretInput.js";
+export {
     type AccessContext,
     isSecretNameAllowed,
     isValidSecretName,
@@ -306,6 +320,15 @@ export {
     truncateUtf8,
 } from "./ToolRunner.js";
 export {
+    isSuspendedToolBody,
+    isToolSuspension,
+    type SuspendedToolBody,
+    TOOL_WAITS_SETTLED_CHANNEL,
+    type ToolSuspension,
+    type ToolWaitsApi,
+    toolSuspension,
+} from "./ToolSuspend.js";
+export {
     ALL_GROUP_NAME,
     CORE_PLUGIN_ID,
     IDENT_PATTERN,
@@ -316,6 +339,7 @@ export {
     toolPatternMatches,
     validateGroupName,
 } from "./ToolsExpressionUtils.js";
+export { type NewToolWait, ToolWaitBus, type ToolWaitRow } from "./ToolWaitBus.js";
 export {
     MIN_PROXY_SECRET_LENGTH,
     PROXY_SECRET_HEADER,

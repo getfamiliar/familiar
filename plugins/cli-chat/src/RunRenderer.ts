@@ -78,6 +78,8 @@ export class RunRenderer {
      * without re-reading the rendered output.
      */
     private suffixLines: string[] = [];
+    /** While `true`, another prompt owns the screen: spinners stay stopped. */
+    private isPaused = false;
 
     constructor(isTty: boolean, spinnerFactory: SpinnerFactory = defaultSpinnerFactory) {
         this.isTty = isTty;
@@ -204,6 +206,25 @@ export class RunRenderer {
         this.suffixLines = [];
     }
 
+    /**
+     * Take the spinner off the screen while another prompt (secret input)
+     * owns the terminal. Updates keep accumulating; {@link resume} redraws.
+     */
+    pause(): void {
+        this.isPaused = true;
+        if (this.spinner?.isSpinning) {
+            this.spinner.stop();
+        }
+    }
+
+    /** Redraw the spinner after {@link pause}. */
+    resume(): void {
+        this.isPaused = false;
+        if (this.spinner !== undefined && !this.spinner.isSpinning) {
+            this.spinner.start();
+        }
+    }
+
     /** Quietly tear the spinner down — used on Ctrl-C abort. */
     stop(): void {
         if (this.spinner) {
@@ -321,7 +342,11 @@ export class RunRenderer {
      * redraws).
      */
     private startSpinner(text: string): Ora {
-        return this.spinnerFactory(text);
+        const spinner = this.spinnerFactory(text);
+        if (this.isPaused && spinner.isSpinning) {
+            spinner.stop();
+        }
+        return spinner;
     }
 
     /** Push the current suffix-lines buffer into the active spinner. */

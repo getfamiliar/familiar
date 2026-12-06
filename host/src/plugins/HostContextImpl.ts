@@ -48,11 +48,19 @@ import {
     type PromptPlaceholderRegistration,
     resolveAssistantName,
     type ScratchFile,
+    type SecretInputApi,
+    type SecretInputCancellation,
+    type SecretInputChannel,
+    type SecretInputResult,
+    type SecretInputSubmission,
+    type SecretInputView,
     type SecretProvider,
     type SecretsApi,
     StepResultBus,
     type StepResultUnsubscribe,
     type StorageApi,
+    ToolWaitBus,
+    type ToolWaitsApi,
     type TrustedProxyRegistration,
     type WebApi,
     type WebMenuEntry,
@@ -67,6 +75,9 @@ import { inspectPidFile } from "../commands/pidfile.js";
 import type { MailStyleStore } from "../mail/MailStyleStore.js";
 import type { PluginMcpService } from "../mcp/PluginMcpService.js";
 import type { ResolvedProvider } from "../models/ProviderResolution.js";
+import type { SecretInputChannelRegistry } from "../secret-input/SecretInputChannelRegistry.js";
+import type { SecretInputDaemonClient } from "../secret-input/SecretInputDaemonClient.js";
+import type { SecretInputService } from "../secret-input/SecretInputService.js";
 import type { SecretBroker } from "../secrets/SecretBroker.js";
 import type { SecretProviderRegistry } from "../secrets/SecretProviderRegistry.js";
 import { isEventEmissionAllowed } from "../utils/DevEventGate.js";
@@ -174,6 +185,12 @@ export interface HostContextImplDeps {
     approvals: ApprovalService;
     /** Shared registry backing `ctx.approvals.registerChannel` / `redirectChannel`. */
     approvalChannels: ApprovalChannelRegistry;
+    /** Shared secret input service backing `ctx.secretInput` (local writes in the daemon). */
+    secretInput: SecretInputService;
+    /** Shared registry backing `ctx.secretInput.registerChannel`. */
+    secretInputChannels: SecretInputChannelRegistry;
+    /** Hands secret input to a running daemon from a one-shot CLI process. */
+    secretInputDaemon: Pick<SecretInputDaemonClient, "submit" | "cancel">;
     /**
      * Shared secret broker backing `ctx.secrets`. The context scopes it to
      * {@link secretPatterns} under the plugin id as actor.
@@ -284,6 +301,33 @@ export class HostContextImpl implements HostContext {
         decide: (request: ApprovalDecisionRequest): Promise<ApprovalDecisionResult> =>
             this.deps.approvals.decide(request, this.deps.pluginId),
         listPending: (): Promise<readonly ApprovalView[]> => this.deps.approvals.listPending(),
+    };
+
+    readonly secretInput: SecretInputApi = {
+        registerChannel: (channelId: string, channel: SecretInputChannel): void => {
+            this.deps.secretInputChannels.register(this.deps.pluginId, channelId, channel);
+        },
+        listPending: (channelId: string): Promise<readonly SecretInputView[]> =>
+            this.deps.secretInput.listPending(channelId),
+        subscribe: (
+            channelId: string,
+            onChange: (view: SecretInputView) => void,
+        ): Promise<() => void> => this.deps.secretInput.subscribe(channelId, onChange),
+        // In the daemon the value is written here; a one-shot CLI process
+        // (cli-chat) hands it to the daemon's admin-token gateway instead.
+        submit: (submission: SecretInputSubmission): Promise<SecretInputResult> =>
+            this.deps.secretInput.isDaemon
+                ? this.deps.secretInput.submit(submission)
+                : this.deps.secretInputDaemon.submit(submission),
+        cancel: (cancellation: SecretInputCancellation): Promise<SecretInputResult> =>
+            this.deps.secretInput.isDaemon
+                ? this.deps.secretInput.cancel(cancellation)
+                : this.deps.secretInputDaemon.cancel(cancellation),
+    };
+
+    readonly toolWaits: ToolWaitsApi = {
+        settle: async (waitId: string): Promise<boolean> =>
+            new ToolWaitBus(await this.deps.ensureConnection()).settle(waitId),
     };
 
     readonly prompt = {

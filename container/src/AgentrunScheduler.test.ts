@@ -61,7 +61,7 @@ interface HarnessOptions {
     readonly maxConcurrentAgentruns?: number;
     readonly serialKeyFor?: SchedulerDeps["serialKeyFor"];
     readonly approvalClient?: SchedulerDeps["approvalClient"];
-    readonly subscribeApprovalDecisions?: SchedulerDeps["subscribeApprovalDecisions"];
+    readonly subscribeHostWaits?: SchedulerDeps["subscribeHostWaits"];
 }
 
 /**
@@ -150,7 +150,7 @@ function buildHarness(opts: HarnessOptions): Harness {
         }),
         serialKeyFor: opts.serialKeyFor,
         approvalClient: opts.approvalClient,
-        subscribeApprovalDecisions: opts.subscribeApprovalDecisions,
+        subscribeHostWaits: opts.subscribeHostWaits,
         subscribeChanges: (handler) => agentRunBus.subscribe(() => handler()),
     };
 
@@ -1143,7 +1143,7 @@ describe("AgentrunScheduler — approval waits", () => {
             stepTimeoutMs: 1000,
             maxConcurrentAgentruns: 1,
             approvalClient,
-            subscribeApprovalDecisions: (handler) => {
+            subscribeHostWaits: (handler) => {
                 decide = handler;
                 return () => {};
             },
@@ -1213,6 +1213,118 @@ describe("AgentrunScheduler — approval waits", () => {
             const { root } = await seedRootAgentrun(harness.eventBus, harness.agentRunBus, "gated");
             const settled = await waitForTerminal(harness.agentRunBus, harness.store, root.id);
             assert.equal(settled.resultText, "refused: The user denied the call.");
+        } finally {
+            await harness.stop();
+        }
+    });
+});
+
+describe("AgentrunScheduler — suspended host tool waits", () => {
+    /** The private per-run hooks a host tool call parks with. */
+    const hooksOf = (harness: Harness, ctx: AgentRunnerContext) => {
+        const scheduler = harness.scheduler as unknown as {
+            active: Map<string, unknown>;
+            hostToolWaitFor(active: unknown): {
+                expect(toolCallId: string): void;
+                wait(toolCallId: string): Promise<void>;
+                release(toolCallId: string): void;
+            };
+        };
+        return scheduler.hostToolWaitFor(scheduler.active.get(ctx.row.id));
+    };
+
+    it("parks the run without a slot until the wait is settled", async () => {
+        let settle!: (agentrunId: string, toolCallId: string) => void;
+        let harness!: Harness;
+        harness = buildHarness({
+            behaviors: {
+                asking: async (ctx) => {
+                    await flush();
+                    const hooks = hooksOf(harness, ctx);
+                    hooks.expect("call-9");
+                    try {
+                        await hooks.wait("call-9");
+                        return "resumed";
+                    } finally {
+                        hooks.release("call-9");
+                    }
+                },
+                other: async () => "other done",
+            },
+            stepTimeoutMs: 1000,
+            maxConcurrentAgentruns: 1,
+            subscribeHostWaits: (handler) => {
+                settle = handler;
+                return () => {};
+            },
+        });
+        try {
+            const { root } = await seedRootAgentrun(
+                harness.eventBus,
+                harness.agentRunBus,
+                "asking",
+            );
+            for (
+                let i = 0;
+                i < 10 && harness.store.agentruns.get(root.id)?.state !== "waiting";
+                i++
+            ) {
+                await flush();
+            }
+            assert.equal(harness.store.agentruns.get(root.id)?.state, "waiting");
+
+            const { root: other } = await seedRootAgentrun(
+                harness.eventBus,
+                harness.agentRunBus,
+                "other",
+            );
+            assert.equal(
+                (await waitForTerminal(harness.agentRunBus, harness.store, other.id)).state,
+                "done",
+            );
+            harness.clock.advance(60 * 60 * 1000);
+
+            settle(root.id, "call-9");
+            const settled = await waitForTerminal(harness.agentRunBus, harness.store, root.id);
+            assert.equal(settled.state, "done");
+            assert.equal(settled.resultText, "resumed");
+        } finally {
+            await harness.stop();
+        }
+    });
+
+    it("does not lose a settle NOTIFY that arrives before the call parks", async () => {
+        let settle!: (agentrunId: string, toolCallId: string) => void;
+        let harness!: Harness;
+        harness = buildHarness({
+            behaviors: {
+                asking: async (ctx) => {
+                    await flush();
+                    const hooks = hooksOf(harness, ctx);
+                    hooks.expect("call-early");
+                    settle(ctx.row.id, "call-early");
+                    await flush();
+                    try {
+                        await hooks.wait("call-early");
+                        return "resumed at once";
+                    } finally {
+                        hooks.release("call-early");
+                    }
+                },
+            },
+            subscribeHostWaits: (handler) => {
+                settle = handler;
+                return () => {};
+            },
+        });
+        try {
+            const { root } = await seedRootAgentrun(
+                harness.eventBus,
+                harness.agentRunBus,
+                "asking",
+            );
+            const settled = await waitForTerminal(harness.agentRunBus, harness.store, root.id);
+            assert.equal(settled.resultText, "resumed at once");
         } finally {
             await harness.stop();
         }

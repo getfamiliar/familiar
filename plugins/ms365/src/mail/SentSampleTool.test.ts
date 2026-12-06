@@ -88,6 +88,9 @@ function fakeCallCtx(captured: {
         host: host as HostContext,
         log: {} as unknown as PluginToolCallContext["log"],
         toolRunContext: STUB_RUN_CTX,
+        suspend: async () => {
+            throw new Error("this tool never suspends");
+        },
     };
 }
 

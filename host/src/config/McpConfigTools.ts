@@ -164,7 +164,7 @@ function buildMcpAddTool(deps: ConfigToolsDeps): PluginTool<McpAddArgs, object> 
                     secretsToEnter,
                     next:
                         secretsToEnter.length > 0
-                            ? `Call config_reload, then ask the user to run ${secretsToEnter.map((name) => `\`familiar secrets set ${name}\``).join(", ")} in a terminal (never ask for the values in the chat); each command applies to the running daemon by itself.`
+                            ? `Let the user enter ${secretsToEnter.map((name) => `\`${name}\``).join(", ")} first: call ask_secret once per name, exactly as listed (the user types the value into their chat UI; you never see it; describe where to create it and which scopes to choose). Without chat input (SecretInputUnsupported) give them \`familiar secrets set <name>\` for a terminal. Then call config_reload to start the server. Never ask for the values in a chat message.`
                             : "Call config_reload to start the server.",
                 };
             }, callCtx.toolRunContext),

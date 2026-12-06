@@ -102,7 +102,7 @@ Every tool is always reachable: the agent can find any tool with `tool_list` / `
 
 Ask yourself: "Could a hostile incoming mail or web page talk the agent into calling this?" If the answer is yes and the consequence matters, the tool is not `default`. The tool stays visible in `tool_list` regardless (the listing shows the level), so the agent can explain the refusal.
 
-Secrets never pass through tools. Credentials live in the secret store (`docs/secrets.md`), which no tool exposes; plugins read their own through `ctx.secrets`. The config tools mask the one secret left in `config.yml`, the Postgres password (`maskPostgresPassword`, `host/src/config/SecretKeys.ts`), and refuse to write it. A tool that needs a missing secret fails with an error naming it and the `familiar secrets set <name>` command. Never return API keys, tokens or passwords, and don't log them. A tool that *mints* a credential for the user (a login link) must say in its description where the result may go ("send it only to the user who asked, never store it").
+Secrets never pass through tools. Credentials live in the secret store (`docs/secrets.md`), which no tool exposes; plugins read their own through `ctx.secrets`. The config tools mask the one secret left in `config.yml`, the Postgres password (`maskPostgresPassword`, `host/src/config/SecretKeys.ts`), and refuse to write it. A tool that needs a missing secret fails with an error naming it, the core tool `ask_secret` (the user types the value into the chat UI, the agent never sees it) and the `familiar secrets set <name>` command. Never return API keys, tokens or passwords, and don't log them. A tool that *mints* a credential for the user (a login link) must say in its description where the result may go ("send it only to the user who asked, never store it").
 
 ## Input schema
 
@@ -160,7 +160,20 @@ Shape the result for the agent:
 - `callCtx.log`: a logger scoped to plugin, tool, event and agentrun. Log consequential actions with every identifier in the message text.
 - `callCtx.toolRunContext`: limit and spill function for the runners.
 
+- `callCtx.suspend()`: park the call instead of blocking it (see below).
+
 **Read configuration per call**, never into module-level constants. `familiar config reload` changes values while the daemon runs, and plugin tools are rebuilt only when their plugin restarts.
+
+## Suspending host tools
+
+A host tool must not block its HTTP call for long: the container's step timer (`core.agentStepTimeout`, default 150 s) keeps running while a call is in flight. A tool that has to wait for something outside the agent's control — typically the user — suspends instead (`shared/src/ToolSuspend.ts`):
+
+1. `execute` validates its arguments, calls `const suspension = await callCtx.suspend()` (this persists a row in `tool_waits` for the model's tool call), stores `suspension.waitId` wherever its own state lives, and returns `suspension`.
+2. The gateway answers `{ suspended: { waitId } }`. The container parks the run like an approval wait: state `waiting`, no slot held, step timer off.
+3. When the tool can answer, host or plugin code calls `ctx.toolWaits.settle(waitId)`. The UPDATE NOTIFYs `tool_waits_settled`, which wakes the run.
+4. The container POSTs `/plugin-tools/<key>/resume`, and the tool's `resume(waitId, args, callCtx)` returns the result the model sees, throws a `ToolError`, or suspends again.
+
+Declare `TOutput` of such a tool as `Result | ToolSuspension` and implement `resume`; a suspension without `resume` fails with `ResumeUnsupported`. Calls the approval gate executes, and calls without a tool-call id, can't be parked: there `suspend()` throws `SuspendUnsupported`. A run replayed after a restart calls the tool again with a new wait, so make a repeated request supersede the old one (as `ask_secret` does). `host/src/secret-input/SecretInputTools.ts` is the reference.
 
 ## Tests
 

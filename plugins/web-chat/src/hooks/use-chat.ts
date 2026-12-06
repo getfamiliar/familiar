@@ -5,6 +5,8 @@ import type {
     ChatHandlersDto,
     ChatHistoryDto,
     ChatMessageDto,
+    ChatSecretRequestDto,
+    ChatSecretResultDto,
     ChatSendResultDto,
     ChatServerEvent,
     ChatTurnDto,
@@ -40,6 +42,17 @@ export interface ChatState {
      * @returns Whether the decision was recorded.
      */
     decideApproval(id: string, decision: "allow" | "deny", feedback?: string): Promise<boolean>;
+    /** Open secret requests (`ask_secret`) on this chat, oldest first. */
+    readonly secretRequests: readonly ChatSecretRequestDto[];
+    /**
+     * Enter a requested secret. The value goes to the host's secret store
+     * and is not kept in the page.
+     *
+     * @returns The host's answer (a mismatch keeps the request open).
+     */
+    submitSecret(id: string, value: string): Promise<ChatSecretResultDto>;
+    /** Decline a secret request. */
+    cancelSecret(id: string): Promise<ChatSecretResultDto>;
     /** Last error to show (send refused, network), or null. */
     readonly error: string | null;
     /** Handler slash paths and builtins for autocompletion. */
@@ -135,6 +148,9 @@ export function useChat(apiBase: string): ChatState {
     const [approvals, setApprovals] = React.useState<ReadonlyMap<string, ChatApprovalDto>>(
         new Map(),
     );
+    const [secretRequests, setSecretRequests] = React.useState<
+        ReadonlyMap<string, ChatSecretRequestDto>
+    >(new Map());
 
     /** Fetch the newest page; only the initial load decides `hasMore`. */
     const loadLatest = React.useCallback(
@@ -177,6 +193,9 @@ export function useChat(apiBase: string): ChatState {
             const event = JSON.parse(raw.data) as ChatServerEvent;
             if (event.type === "snapshot") {
                 setApprovals(new Map(event.approvals.map((approval) => [approval.id, approval])));
+                setSecretRequests(
+                    new Map(event.secretRequests.map((request) => [request.id, request])),
+                );
                 setTurns((current) => {
                     const next = new Map(current);
                     // The snapshot holds every running turn of the hub: a turn
@@ -204,6 +223,16 @@ export function useChat(apiBase: string): ChatState {
                     }
                     return next;
                 });
+            } else if (event.type === "secretRequest") {
+                setSecretRequests((current) => {
+                    const next = new Map(current);
+                    if (event.secretRequest.status === "pending") {
+                        next.set(event.secretRequest.id, event.secretRequest);
+                    } else {
+                        next.delete(event.secretRequest.id);
+                    }
+                    return next;
+                });
             } else if (event.type === "turn") {
                 setTurns((current) => new Map(current).set(event.turn.eventId, event.turn));
             } else if (event.type === "files") {
@@ -212,7 +241,7 @@ export function useChat(apiBase: string): ChatState {
                 setMessages((current) => mergeMessages(current, [event.message]));
             }
         };
-        for (const type of ["snapshot", "turn", "message", "files", "approval"]) {
+        for (const type of ["snapshot", "turn", "message", "files", "approval", "secretRequest"]) {
             source.addEventListener(type, onEvent as EventListener);
         }
         return () => source.close();
@@ -269,6 +298,50 @@ export function useChat(apiBase: string): ChatState {
             }
         },
         [apiBase],
+    );
+
+    const openSecretRequests = React.useMemo(
+        () =>
+            [...secretRequests.values()].sort((a, b) =>
+                a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0,
+            ),
+        [secretRequests],
+    );
+
+    const postSecret = React.useCallback(
+        async (url: string, body: object | undefined): Promise<ChatSecretResultDto> => {
+            try {
+                const { body: answer } = await fetchJson<
+                    Partial<ChatSecretResultDto> & { error?: string }
+                >(url, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: body === undefined ? undefined : JSON.stringify(body),
+                });
+                return {
+                    isAccepted: answer.isAccepted === true,
+                    message: answer.message ?? answer.error ?? "Unexpected answer.",
+                };
+            } catch (err) {
+                return {
+                    isAccepted: false,
+                    message: `Sending failed: ${err instanceof Error ? err.message : String(err)}`,
+                };
+            }
+        },
+        [],
+    );
+
+    const submitSecret = React.useCallback(
+        (id: string, value: string) =>
+            postSecret(`${apiBase}/secret-requests/${encodeURIComponent(id)}`, { value }),
+        [apiBase, postSecret],
+    );
+
+    const cancelSecret = React.useCallback(
+        (id: string) =>
+            postSecret(`${apiBase}/secret-requests/${encodeURIComponent(id)}/cancel`, undefined),
+        [apiBase, postSecret],
     );
 
     const send = React.useCallback(
@@ -356,6 +429,9 @@ export function useChat(apiBase: string): ChatState {
         isBusy,
         approvals: openApprovals,
         decideApproval,
+        secretRequests: openSecretRequests,
+        submitSecret,
+        cancelSecret,
         error,
         commands,
         inputHistory,

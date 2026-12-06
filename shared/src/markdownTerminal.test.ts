@@ -170,3 +170,16 @@ test("width is read per render, so a resize is picked up", () => {
     assert.ok(narrowMax <= 40, `narrow render exceeded 40 (${narrowMax})`);
     assert.ok(wideMax > 40, `wide render did not use the extra width (${wideMax})`);
 });
+
+test("an autolinked mail address or URL is printed once, not followed by its href", () => {
+    const rendered = stripAnsi(
+        renderMarkdown("Mail jane@example.com, see <https://example.com> or www.example.com"),
+    );
+    assert.ok(!rendered.includes("mailto:"), rendered);
+    assert.equal(rendered.split("example.com").length - 1, 3, rendered);
+});
+
+test("a link with its own text still shows the target after it", () => {
+    const rendered = stripAnsi(renderMarkdown("[the docs](https://example.com/docs)"));
+    assert.match(rendered, /the docs \(https:\/\/example\.com\/docs\)/);
+});

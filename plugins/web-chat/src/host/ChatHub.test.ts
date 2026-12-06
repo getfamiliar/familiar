@@ -13,6 +13,10 @@ import type {
     ChatMessage,
     EmitOptions,
     NewEvent,
+    SecretInputCancellation,
+    SecretInputChannel,
+    SecretInputSubmission,
+    SecretInputView,
     StepResultRow,
     WebUiEnv,
 } from "@getfamiliar/shared";
@@ -39,6 +43,10 @@ function fakeHost(history: ChatMessage[] = []) {
     const approvalChannels = new Map<string, ApprovalChannel>();
     const decisions: ApprovalDecisionRequest[] = [];
     const pendingApprovals: ApprovalView[] = [];
+    const secretChannels = new Map<string, SecretInputChannel>();
+    const pendingSecrets: SecretInputView[] = [];
+    const secretSubmissions: SecretInputSubmission[] = [];
+    const secretCancellations: SecretInputCancellation[] = [];
     /** Write a file into an event's scratch folder, as emit / the agent would. */
     const writeScratch = (eventId: string, name: string, contents: string | Buffer) => {
         mkdirSync(path.join(scratchDir, eventId), { recursive: true });
@@ -81,6 +89,25 @@ function fakeHost(history: ChatMessage[] = []) {
                 return { isRecorded: true, message: `Approval ${request.id} recorded.` };
             },
         },
+        secretInput: {
+            registerChannel: (channelId: string, channel: SecretInputChannel) => {
+                secretChannels.set(channelId, channel);
+            },
+            listPending: async () => pendingSecrets,
+            submit: async (submission: SecretInputSubmission) => {
+                secretSubmissions.push(submission);
+                return submission.value.startsWith("sk-")
+                    ? { isAccepted: true, message: "Secret `x/token` stored." }
+                    : {
+                          isAccepted: false,
+                          message: "The value does not have the expected format.",
+                      };
+            },
+            cancel: async (cancellation: SecretInputCancellation) => {
+                secretCancellations.push(cancellation);
+                return { isAccepted: true, message: "Cancelled; nothing was stored." };
+            },
+        },
         handlers: {
             list: async () => [{ slashPath: "/chat/web" }, { slashPath: "/mail/draft" }],
             resolve: async (topic: string) => (topic === "mail:draft" ? {} : null),
@@ -114,6 +141,10 @@ function fakeHost(history: ChatMessage[] = []) {
         approvalChannels,
         decisions,
         pendingApprovals,
+        secretChannels,
+        pendingSecrets,
+        secretSubmissions,
+        secretCancellations,
         deliver: (message: ChatMessage) => {
             if (handler === null) {
                 throw new Error("not subscribed");
@@ -612,6 +643,80 @@ describe("ChatHub approvals", () => {
         });
         assert.equal(res.status, 202);
         assert.equal(host.emitted[0]?.event.chatSender, "web:me@example.com");
+        await hub.stop();
+    });
+});
+
+/** A secret request as the host hands it to the web channel. */
+function secretView(id: string, status: SecretInputView["status"] = "pending"): SecretInputView {
+    return {
+        id,
+        secretName: "x/token",
+        title: "Example API key",
+        description: "From the example dashboard.",
+        pattern: "sk-.*",
+        isOverwrite: false,
+        channel: "web",
+        status,
+        createdAt: "2026-12-05T12:00:00.000Z",
+        expiresAt: "2026-12-05T18:00:00.000Z",
+        settledBy: null,
+    };
+}
+
+describe("ChatHub secret requests", () => {
+    it("shows secret cards, hands values to the host and never broadcasts them", async () => {
+        const host = fakeHost();
+        host.pendingSecrets.push(secretView("old1"));
+        const hub = new ChatHub(host.deps);
+        await hub.start();
+        const channel = host.secretChannels.get("web");
+        assert.ok(channel, "the hub registers the web channel for secret input");
+
+        const events: ChatServerEvent[] = [];
+        hub.addClient((event) => events.push(event));
+        assert.deepEqual(
+            events[0]?.type === "snapshot" ? events[0].secretRequests.map((r) => r.id) : null,
+            ["old1"],
+        );
+        assert.equal(await channel.show(secretView("new2")), "web:new2");
+        assert.equal(events.at(-1)?.type, "secretRequest");
+
+        const wrong = await mountController(hub).request("/api/secret-requests/new2", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ value: "nope-SECRET" }),
+        });
+        assert.equal(wrong.status, 422);
+        const right = await mountController(hub).request("/api/secret-requests/new2", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ value: "sk-SECRET" }),
+        });
+        assert.equal(right.status, 200);
+        assert.deepEqual(host.secretSubmissions.at(-1), {
+            id: "new2",
+            channelId: "web",
+            value: "sk-SECRET",
+            submittedBy: "web:me@example.com",
+        });
+        assert.equal(JSON.stringify(events).includes("SECRET"), false);
+        assert.equal(JSON.stringify(await right.json()).includes("SECRET"), false);
+
+        const cancel = await mountController(hub).request("/api/secret-requests/old1/cancel", {
+            method: "POST",
+        });
+        assert.equal(cancel.status, 200);
+        assert.equal(host.secretCancellations[0]?.cancelledBy, "web:me@example.com");
+
+        await channel.close("web:new2", secretView("new2", "stored"));
+        const later: ChatServerEvent[] = [];
+        hub.addClient((event) => later.push(event));
+        assert.deepEqual(
+            later[0]?.type === "snapshot" ? later[0].secretRequests.map((r) => r.id) : null,
+            ["old1"],
+            "settled cards leave the snapshot",
+        );
         await hub.stop();
     });
 });

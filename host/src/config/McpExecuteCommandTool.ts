@@ -189,7 +189,7 @@ async function startCall(args: McpExecuteArgs, deps: ConfigToolsDeps): Promise<s
     if (resolved.missingSecrets.length > 0) {
         throw new ToolError(
             "InvalidConfig",
-            `mcp "${id}" needs secret env values that are not stored yet — ask the user to run ${resolved.missingSecrets.map((name) => `"familiar secrets set ${name}"`).join(", ")} in a terminal (never ask for the value in the chat).`,
+            `mcp "${id}" needs secret env values that are not stored yet — call ask_secret for ${resolved.missingSecrets.map((name) => `"${name}"`).join(", ")} (the user types each into their chat UI) or ask the user to run ${resolved.missingSecrets.map((name) => `"familiar secrets set ${name}"`).join(", ")} in a terminal (never ask for the value in a chat message).`,
         );
     }
     return deps.mcpCommandRunner.start(

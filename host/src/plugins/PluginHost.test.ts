@@ -332,6 +332,88 @@ describe("PluginHost.reloadPluginsForChanges", () => {
         assert.equal(starts, 1);
     });
 
+    it("only prepares again during boot, so the boot starts the plugin once", async () => {
+        const events: string[] = [];
+        const { host } = buildHost([
+            {
+                id: "telegram",
+                host: {
+                    prepare: () => events.push("prepare"),
+                    start: async () => {
+                        events.push("start");
+                    },
+                    stop: async () => {
+                        events.push("stop");
+                    },
+                    secrets: ["telegram/*"],
+                },
+            } as unknown as PluginManifest,
+        ]);
+        host.prepareAll();
+        events.length = 0;
+
+        const report = await host.reloadPluginsForChanges([], ["telegram/bot-token"]);
+        await host.startDaemons();
+
+        assert.deepEqual(report.restarted, ["telegram"]);
+        assert.deepEqual(events, ["prepare", "start"]);
+    });
+
+    it("lets a reload arriving mid-boot wait for the boot's starts", async () => {
+        const events: string[] = [];
+        let releaseStart: () => void = () => {};
+        const { host } = buildHost([
+            {
+                id: "telegram",
+                host: {
+                    start: async () => {
+                        events.push("start");
+                        if (events.length === 1) {
+                            await new Promise<void>((resolve) => {
+                                releaseStart = resolve;
+                            });
+                        }
+                    },
+                    stop: async () => {
+                        events.push("stop");
+                    },
+                },
+            } as unknown as PluginManifest,
+        ]);
+        host.prepareAll();
+        const boot = host.startDaemons();
+        await new Promise((resolve) => setImmediate(resolve));
+        const reload = host.reloadPluginsForChanges(["telegram.authorizedUserId"]);
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.deepEqual(events, ["start"], "the reload must not interleave with the boot start");
+
+        releaseStart();
+        await boot;
+        await reload;
+        assert.deepEqual(events, ["start", "stop", "start"]);
+    });
+
+    it("restarts nothing after close", async () => {
+        let starts = 0;
+        const { host } = buildHost([
+            {
+                id: "telegram",
+                host: {
+                    start: async () => {
+                        starts++;
+                    },
+                    stop: async () => {},
+                },
+            } as unknown as PluginManifest,
+        ]);
+        host.prepareAll();
+        await host.startDaemons();
+        await host.close();
+        const report = await host.reloadPluginsForChanges(["telegram.x"]);
+        assert.deepEqual(report.restarted, []);
+        assert.equal(starts, 1);
+    });
+
     it("records a restart whose start throws as failed", async () => {
         let shouldFail = false;
         const { host } = buildHost([

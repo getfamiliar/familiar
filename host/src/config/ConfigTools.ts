@@ -94,7 +94,8 @@ function buildConfigSetTool(deps: ConfigToolsDeps): PluginTool<ConfigSetArgs, ob
             "Set one value in config/config.yml at a dotted `key` (intermediate mappings are created, comments are kept). " +
             "`value` is any JSON value (string, number, boolean, array, object). The file is linted after the write and " +
             "restored if it became invalid. core.postgresPassword is refused. Credentials (API keys, tokens) never go " +
-            "here: the user stores them with `familiar secrets set <name>` in a terminal. Does NOT apply the change: " +
+            "here: they go into the secret store through ask_secret (the user types them into the chat UI) or " +
+            "`familiar secrets set <name>` in a terminal. Does NOT apply the change: " +
             "call config_reload after your edits.",
         inputSchema: {
             type: "object",

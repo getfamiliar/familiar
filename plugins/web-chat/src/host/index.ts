@@ -61,6 +61,7 @@ async function start(ctx: HostContext): Promise<void> {
         chat: ctx.chat,
         events: ctx.events,
         approvals: ctx.approvals,
+        secretInput: ctx.secretInput,
         handlers: new HandlerCatalog(ctx.workspaceDir, writablePaths),
         scratch: ctx.scratch,
         apiBase: `${webPluginBasePath("web-chat")}/api`,

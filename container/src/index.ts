@@ -20,7 +20,7 @@ import {
 import {
     AgentrunScheduler,
     subscribeAgentrunsChanges,
-    subscribeApprovalDecisions,
+    subscribeHostWaits,
 } from "./AgentrunScheduler.js";
 import { AgentRunner } from "./agent-runner/AgentRunner.js";
 import { ChatManager } from "./chat/ChatManager.js";
@@ -169,7 +169,7 @@ async function main(): Promise<void> {
         },
         subscribeChanges: (handler) => subscribeAgentrunsChanges(connection, handler),
         approvalClient: new ApprovalClient({ bastionUrl, bastionToken }),
-        subscribeApprovalDecisions: (handler) => subscribeApprovalDecisions(connection, handler),
+        subscribeHostWaits: (handler) => subscribeHostWaits(connection, handler),
     });
 
     const abortController = new AbortController();

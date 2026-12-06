@@ -38,6 +38,8 @@ export interface RegisteredPluginTool {
     readonly log: Logger;
     /** The plugin-provided execute function. */
     readonly execute: PluginTool["execute"];
+    /** The plugin-provided resume function of a suspending tool, if any. */
+    readonly resume: PluginTool["resume"];
     /**
      * Curated groups this tool joins, in addition to the
      * identity-derived auto-group for its `pluginId`. Mirrors
@@ -175,6 +177,7 @@ export class PluginToolsRegistry {
                 hostContext,
                 log: pluginLog,
                 execute: tool.execute.bind(tool),
+                resume: tool.resume?.bind(tool),
                 groups,
                 level: tool.level ?? DEFAULT_TOOL_LEVEL,
             });

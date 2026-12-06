@@ -19,6 +19,7 @@ import {
     SecretAccessDeniedError,
     SecretNotFoundError,
     TOPIC_PATTERN,
+    ToolWaitBus,
 } from "@getfamiliar/shared";
 import { defineCommand } from "citty";
 import { ApprovalChannelRegistry } from "../approvals/ApprovalChannelRegistry.js";
@@ -47,6 +48,10 @@ import type { ResolvedProvider } from "../models/ProviderResolution.js";
 import { buildReflectionTools } from "../reflection/ReflectionTools.js";
 import { isConfigKeyOverlapping } from "../reload/ConfigDiff.js";
 import { requestDaemonReload } from "../reload/ReloadClient.js";
+import { SecretInputChannelRegistry } from "../secret-input/SecretInputChannelRegistry.js";
+import { SecretInputDaemonClient } from "../secret-input/SecretInputDaemonClient.js";
+import { SecretInputService } from "../secret-input/SecretInputService.js";
+import { SecretInputStore } from "../secret-input/SecretInputStore.js";
 import { createSecretStore, hostSecrets, type SecretStore } from "../secrets/SecretStore.js";
 import {
     type CliDatabase,
@@ -144,6 +149,9 @@ export class PluginHost {
     private readonly storageRegistry: StorageRegistry;
     private readonly approvalChannelRegistry: ApprovalChannelRegistry;
     private readonly approvalService: ApprovalService;
+    private readonly secretInputChannelRegistry: SecretInputChannelRegistry;
+    private readonly secretInputService: SecretInputService;
+    private readonly secretInputDaemonClient: SecretInputDaemonClient;
     /**
      * Secrets this process changed. One-shot plugin commands report them
      * to a running daemon when they finish (see {@link wrapForExit}).
@@ -176,6 +184,22 @@ export class PluginHost {
      * call with the recorded error (see {@link registerPluginTools}).
      */
     private readonly failedPlugins = new Map<string, PluginFailure>();
+    /**
+     * Where the plugin daemons are in their life: `booting` until
+     * {@link startDaemons} finished, `running` afterwards, `closed` once
+     * {@link close} stopped them. A config reload acts on it (see
+     * {@link reloadPluginsForChanges}).
+     */
+    private daemonState: "booting" | "running" | "closed" = "booting";
+    /**
+     * Serializes {@link startDaemons}, {@link reloadPluginsForChanges} and
+     * {@link close}. The bastion's reload gateway is live long before the
+     * boot reaches `startDaemons` (image builds lie in between), so a
+     * `familiar secrets set` during boot must neither start a plugin that
+     * the boot starts again (two telegram bots, every message sent twice)
+     * nor interleave with a running start or stop.
+     */
+    private lifecycleQueue: Promise<unknown> = Promise.resolve();
     /**
      * One controller shared by every plugin {@link HostContext} built
      * by this PluginHost. {@link wrapForExit} arms it from the pidfile
@@ -245,6 +269,19 @@ export class PluginHost {
             emit: (event) => this.context("core").events.emit(event),
             log: log.child({ component: "approvals" }),
         });
+        this.secretInputChannelRegistry = new SecretInputChannelRegistry();
+        this.secretInputService = new SecretInputService({
+            store: new SecretInputStore(() => this.ensureConnection()),
+            channels: this.secretInputChannelRegistry,
+            config: this.config,
+            isRedirected: (channelId) => this.approvalChannelRegistry.isRedirected(channelId),
+            secrets: () => hostSecrets(this.secretStore, "secret-input"),
+            settleWait: async (waitId) =>
+                new ToolWaitBus(await this.ensureConnection()).settle(waitId),
+            connect: () => this.ensureConnection(),
+            log: log.child({ component: "secret-input" }),
+        });
+        this.secretInputDaemonClient = new SecretInputDaemonClient(boot);
         this.promptAppenderRegistry = new PromptAppenderRegistry();
         this.promptPlaceholderRegistry = new PromptPlaceholderRegistry();
         this.trustedProxyRegistry = new TrustedProxyRegistry();
@@ -577,6 +614,25 @@ export class PluginHost {
     }
 
     /**
+     * Secret input (`ask_secret`, `ctx.secretInput`). The daemon attaches
+     * it ({@link SecretInputService.attachDaemon}), serves it on the
+     * bastion and registers its tool.
+     */
+    get secretInput(): SecretInputService {
+        return this.secretInputService;
+    }
+
+    /** The chat plugins' secret inputs, for core contexts built by the daemon. */
+    get secretInputChannels(): SecretInputChannelRegistry {
+        return this.secretInputChannelRegistry;
+    }
+
+    /** Client CLI processes use to hand secret input to the daemon. */
+    get secretInputDaemon(): SecretInputDaemonClient {
+        return this.secretInputDaemonClient;
+    }
+
+    /**
      * The shared mail registry backing every plugin's `ctx.mail`.
      * Exposed for the same reason as {@link calendar} — daemon-owned
      * host services that build their own context can dispatch to the
@@ -768,7 +824,32 @@ export class PluginHost {
      *   need daemon-owned objects such as the config reloader); registered
      *   together with the host's own core tools.
      */
-    async startDaemons(daemonCoreTools: readonly PluginTool[] = []): Promise<void> {
+    startDaemons(daemonCoreTools: readonly PluginTool[] = []): Promise<void> {
+        return this.withLifecycleLock(async () => {
+            await this.startDaemonsNow(daemonCoreTools);
+            this.daemonState = "running";
+        });
+    }
+
+    /**
+     * Run `body` once every earlier lifecycle step (boot start, reload,
+     * close) finished; see {@link lifecycleQueue}.
+     *
+     * @param body The lifecycle step.
+     * @returns What `body` returns.
+     */
+    private withLifecycleLock<T>(body: () => Promise<T>): Promise<T> {
+        const run = this.lifecycleQueue.then(body);
+        this.lifecycleQueue = run.catch(() => undefined);
+        return run;
+    }
+
+    /**
+     * Worker for {@link startDaemons}; runs with the lifecycle lock held.
+     *
+     * @param daemonCoreTools See {@link startDaemons}.
+     */
+    private async startDaemonsNow(daemonCoreTools: readonly PluginTool[]): Promise<void> {
         this.logSuppressedDevEvents();
         for (const plugin of this.plugins) {
             const host = plugin.host;
@@ -824,6 +905,7 @@ export class PluginHost {
                     ensureConnection: () => this.ensureConnection(),
                     logsDir: this.boot.logsDir,
                     scratchDir: this.boot.scratchDir,
+                    readSecretStoreStatus: () => this.secretStore.vault.status(),
                 }),
                 ...daemonCoreTools,
             ];
@@ -856,13 +938,37 @@ export class PluginHost {
      * set|delete`). Plugins are restarted one after another in
      * registration order.
      *
+     *
+     * A reload arriving while the daemon still boots (before
+     * {@link startDaemons}) only re-runs `prepare` of the affected
+     * plugins — the boot starts them right after with the current config
+     * and secrets; starting them here too would run them twice. After
+     * {@link close} nothing is restarted.
+     *
      * @param changedKeys Dotted config paths the reload changed.
      * @param changedSecrets Secret names the user changed.
      * @returns Which plugins restarted, failed, or need a daemon restart.
      */
-    async reloadPluginsForChanges(
+    reloadPluginsForChanges(
         changedKeys: readonly string[],
         changedSecrets: readonly string[] = [],
+    ): Promise<PluginReloadReport> {
+        return this.withLifecycleLock(() =>
+            this.reloadPluginsForChangesNow(changedKeys, changedSecrets),
+        );
+    }
+
+    /**
+     * Worker for {@link reloadPluginsForChanges}; runs with the lifecycle
+     * lock held.
+     *
+     * @param changedKeys Dotted config paths the reload changed.
+     * @param changedSecrets Secret names the user changed.
+     * @returns Which plugins restarted, failed, or need a daemon restart.
+     */
+    private async reloadPluginsForChangesNow(
+        changedKeys: readonly string[],
+        changedSecrets: readonly string[],
     ): Promise<PluginReloadReport> {
         const restarted: string[] = [];
         const failed: { pluginId: string; message: string }[] = [];
@@ -876,17 +982,20 @@ export class PluginHost {
                 changedSecrets.some((name) =>
                     isSecretNameAllowed(name, plugin.host?.secrets ?? []),
                 );
-            if (!isAffected || !plugin.host) {
+            if (!isAffected || !plugin.host || this.daemonState === "closed") {
                 continue;
             }
-            if (this.isPluginRunning(plugin.id) && plugin.host.start && !plugin.host.stop) {
+            if (this.daemonState === "booting") {
+                this.reprepareBeforeStart(plugin);
+            } else if (this.isPluginRunning(plugin.id) && plugin.host.start && !plugin.host.stop) {
                 needsDaemonRestart.push(plugin.id);
                 this.log.warn(
                     `plugin "${plugin.id}" config or secrets changed, but the plugin has no stop hook — restart the daemon to apply it`,
                 );
                 continue;
+            } else {
+                await this.restartPlugin(plugin);
             }
-            await this.restartPlugin(plugin);
             const failure = this.failedPlugins.get(plugin.id);
             if (failure === undefined) {
                 restarted.push(plugin.id);
@@ -910,6 +1019,58 @@ export class PluginHost {
     private isPluginRunning(pluginId: string): boolean {
         const phase = this.failedPlugins.get(pluginId)?.phase;
         return phase !== "prepare" && phase !== "start";
+    }
+
+    /**
+     * Re-run `prepare` of a plugin the boot has not started yet (a reload
+     * during boot, see {@link reloadPluginsForChanges}), so it picks up
+     * the changed config; {@link startDaemons} starts it afterwards.
+     *
+     * @param plugin The plugin to prepare again.
+     */
+    private reprepareBeforeStart(plugin: PluginManifest): void {
+        this.unregisterAndPrepare(plugin);
+        if (!this.failedPlugins.has(plugin.id)) {
+            this.log.info(
+                `plugin "${plugin.id}" prepared again after a config change during boot; it starts with the daemon`,
+            );
+        }
+    }
+
+    /**
+     * Drop everything a plugin registered with the host, clear its
+     * recorded failure and run its `prepare` hook again (a throw disables
+     * it in phase `prepare`).
+     *
+     * @param plugin The plugin.
+     * @returns The plugin's fresh host context.
+     */
+    private unregisterAndPrepare(plugin: PluginManifest): HostContext {
+        this.toolsRegistry?.unregisterPlugin(plugin.id);
+        this.mailRegistry.unregisterPlugin(plugin.id);
+        this.calendarRegistry.unregisterPlugin(plugin.id);
+        this.storageRegistry.unregisterPlugin(plugin.id);
+        this.secretStoreInstance?.providers.unregisterPlugin(plugin.id);
+        this.promptAppenderRegistry.unregisterPlugin(plugin.id);
+        this.promptPlaceholderRegistry.unregisterPlugin(plugin.id);
+        this.trustedProxyRegistry.unregisterPlugin(plugin.id);
+        this.webUiRegistry.unregisterPlugin(plugin.id);
+        this.webMenuRegistry.unregisterPlugin(plugin.id);
+        this.webPluginRegistry.unregisterPlugin(plugin.id);
+        this.approvalChannelRegistry.unregisterPlugin(plugin.id);
+        this.secretInputChannelRegistry.unregisterPlugin(plugin.id);
+        this.storageService.resetCaches();
+        this.failedPlugins.delete(plugin.id);
+
+        const ctx = this.context(plugin.id);
+        if (plugin.host?.prepare) {
+            try {
+                plugin.host.prepare(ctx);
+            } catch (err) {
+                this.disablePlugin(plugin.id, "prepare", err);
+            }
+        }
+        return ctx;
     }
 
     /**
@@ -942,29 +1103,7 @@ export class PluginHost {
                 );
             }
         }
-        this.toolsRegistry?.unregisterPlugin(plugin.id);
-        this.mailRegistry.unregisterPlugin(plugin.id);
-        this.calendarRegistry.unregisterPlugin(plugin.id);
-        this.storageRegistry.unregisterPlugin(plugin.id);
-        this.secretStoreInstance?.providers.unregisterPlugin(plugin.id);
-        this.promptAppenderRegistry.unregisterPlugin(plugin.id);
-        this.promptPlaceholderRegistry.unregisterPlugin(plugin.id);
-        this.trustedProxyRegistry.unregisterPlugin(plugin.id);
-        this.webUiRegistry.unregisterPlugin(plugin.id);
-        this.webMenuRegistry.unregisterPlugin(plugin.id);
-        this.webPluginRegistry.unregisterPlugin(plugin.id);
-        this.approvalChannelRegistry.unregisterPlugin(plugin.id);
-        this.storageService.resetCaches();
-        this.failedPlugins.delete(plugin.id);
-
-        const ctx = this.context(plugin.id);
-        if (host.prepare) {
-            try {
-                host.prepare(ctx);
-            } catch (err) {
-                this.disablePlugin(plugin.id, "prepare", err);
-            }
-        }
+        const ctx = this.unregisterAndPrepare(plugin);
         if (host.start && !this.failedPlugins.has(plugin.id)) {
             try {
                 await host.start(ctx);
@@ -1095,6 +1234,18 @@ export class PluginHost {
      * sink relays through host services that are alive at this point.
      */
     async close(): Promise<void> {
+        await this.withLifecycleLock(() => this.stopPluginsNow());
+        await this.mcpService.close();
+        await this.closeConnection();
+    }
+
+    /**
+     * Step 1 of {@link close}, with the lifecycle lock held: run every
+     * running plugin's `stop` hook and mark the daemons closed, so a
+     * later reload starts nothing.
+     */
+    private async stopPluginsNow(): Promise<void> {
+        this.daemonState = "closed";
         for (let i = this.plugins.length - 1; i >= 0; i--) {
             const plugin = this.plugins[i];
             const stop = plugin?.host?.stop;
@@ -1120,8 +1271,6 @@ export class PluginHost {
                 );
             }
         }
-        await this.mcpService.close();
-        await this.closeConnection();
     }
 
     /**
@@ -1163,6 +1312,9 @@ export class PluginHost {
             storage: this.storageRegistry,
             approvals: this.approvalService,
             approvalChannels: this.approvalChannelRegistry,
+            secretInput: this.secretInputService,
+            secretInputChannels: this.secretInputChannelRegistry,
+            secretInputDaemon: this.secretInputDaemonClient,
             secretBroker: this.secretStore.broker,
             secretProviders: this.secretStore.providers,
             secretPatterns:
