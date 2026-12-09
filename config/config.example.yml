@@ -16,12 +16,6 @@ core:
   # terminal without any plugin configured.
   defaultChatChannel: cli
 
-  # Your assistant's name. Shown in the web UI (sidebar, breadcrumb,
-  # page title, login pages) and available as `{ASSISTANT_NAME}` in
-  # workspace markdown (PROMPT.md, SOUL.md, handlers, voice/live.md).
-  # Optional; falls back to "Familiar" when omitted.
-  # assistantName: Familiar
-
   # Keep the workspace in step with the templates of familiar and its
   # plugins on every daemon start: seed new files, update files you never
   # edited, and let the assistant merge the ones you customized (history
@@ -30,25 +24,6 @@ core:
   # familiar and synced in (e.g. via Syncthing), so the two don't both
   # update the same files. Optional; defaults to true.
   # autoUpdate: true
-
-  # Your assistant's face (Avataaars options). Usually edited in the web
-  # UI under Settings → Avatar, which writes this mapping. Missing options
-  # take their default; see docs/config.md for the options.
-  # assistantAvatar:
-  #   topType: LongHairStraight2
-  #   accessoriesType: Blank
-  #   hairColor: Auburn
-  #   hatColor: Blue02
-  #   facialHairType: Blank
-  #   facialHairColor: Black
-  #   clotheType: BlazerSweater
-  #   clotheColor: Pink
-  #   graphicType: Cumbia
-  #   eyeType: Squint
-  #   eyebrowType: Default
-  #   mouthType: Default
-  #   skinColor: Light
-  #   backgroundColor: "#65c9ff"
 
   # Number of rolled-over log files kept beyond the active one.
   # Optional; falls back to 7 when omitted.
@@ -189,6 +164,32 @@ core:
 #   unlock: auto
 #   provider: builtin
 #   accessLogRetentionDays: 90   # days the secret access log is kept
+
+# The assistant's identity. Optional; every key has a default.
+# avatar:
+#   # Your assistant's name. Shown in the web UI (sidebar, breadcrumb,
+#   # page title, login pages) and available as `{ASSISTANT_NAME}` in
+#   # workspace markdown (PROMPT.md, SOUL.md, handlers, voice/live.md).
+#   # Falls back to "Familiar" when omitted.
+#   name: Familiar
+#
+#   # Your assistant's face (Avataaars options). Usually edited in the
+#   # web UI under Settings → Avatar, which writes these keys (and keeps
+#   # `name`). Missing options take their default; see docs/config.md.
+#   topType: LongHairStraight2
+#   accessoriesType: Blank
+#   hairColor: Auburn
+#   hatColor: Blue02
+#   facialHairType: Blank
+#   facialHairColor: Black
+#   clotheType: BlazerSweater
+#   clotheColor: Pink
+#   graphicType: Cumbia
+#   eyeType: Squint
+#   eyebrowType: Default
+#   mouthType: Default
+#   skinColor: Light
+#   backgroundColor: "#65c9ff"
 
 inference:
   # Provider key used when a handler does not put a provider prefix on

@@ -1,14 +1,25 @@
 /**
- * The assistant's avatar (`core.assistantAvatar` in `config.yml`): an
- * Avataaars face described by one value per option. Plain data and
+ * The assistant's avatar (the top-level `avatar` group in `config.yml`,
+ * next to the assistant's name `avatar.name`): an Avataaars face
+ * described by one value per option. Plain data and
  * validation only — rendering lives in `@getfamiliar/avatar`.
  *
  * Kept free of node imports: browser bundles import it through the
  * `@getfamiliar/shared/avatar` subpath.
  */
 
-/** Config key of the assistant's avatar. */
-export const ASSISTANT_AVATAR_CONFIG_KEY = "core.assistantAvatar";
+/**
+ * Config key of the assistant's avatar: a top-level group with one key
+ * per avatar option, plus {@link AVATAR_NAME_FIELD}.
+ */
+export const ASSISTANT_AVATAR_CONFIG_KEY = "avatar";
+
+/**
+ * Key inside the avatar group that holds the assistant's name
+ * (`avatar.name`, see `ASSISTANT_NAME_CONFIG_KEY`), not an avatar
+ * option: avatar validation skips it, saving the avatar keeps it.
+ */
+export const AVATAR_NAME_FIELD = "name";
 
 /** Colors of fabric (clothes and hats). */
 const FABRIC_COLORS = [
@@ -201,7 +212,7 @@ export type AvatarEyebrowType = AvatarConfig["eyebrowType"];
 /** Value of the `mouthType` option. */
 export type AvatarMouthType = AvatarConfig["mouthType"];
 
-/** The avatar used while `core.assistantAvatar` is unset. */
+/** The avatar used while the `avatar` group sets no options. */
 export const DEFAULT_AVATAR: AvatarConfig = {
     topType: "LongHairStraight2",
     accessoriesType: "Blank",
@@ -312,7 +323,7 @@ function isAllowedValue(field: AvatarOptionField, value: unknown): boolean {
  * options, values outside the allowed set, a malformed background color.
  * Missing options are fine (they fall back to {@link DEFAULT_AVATAR}).
  *
- * @param value Raw value of `core.assistantAvatar`.
+ * @param value Raw value of the `avatar` group (its `name` is ignored).
  * @returns Human-readable problems, empty when the value is usable as is.
  */
 export function findAvatarConfigProblems(value: unknown): string[] {
@@ -324,6 +335,9 @@ export function findAvatarConfigProblems(value: unknown): string[] {
     }
     const problems: string[] = [];
     for (const [key, entry] of Object.entries(value)) {
+        if (key === AVATAR_NAME_FIELD) {
+            continue;
+        }
         if (key === "backgroundColor") {
             if (typeof entry !== "string" || !HEX_COLOR_PATTERN.test(entry)) {
                 problems.push(`backgroundColor must be a #rrggbb color (got ${String(entry)})`);
@@ -349,7 +363,7 @@ export function findAvatarConfigProblems(value: unknown): string[] {
  * option takes its {@link DEFAULT_AVATAR} value. Never throws, so a
  * hand-edited config cannot break rendering.
  *
- * @param value Raw value of `core.assistantAvatar`.
+ * @param value Raw value of the `avatar` group (its `name` is ignored).
  * @returns A complete avatar.
  */
 export function normalizeAvatarConfig(value: unknown): AvatarConfig {

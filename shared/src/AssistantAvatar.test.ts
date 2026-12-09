@@ -37,6 +37,11 @@ describe("findAvatarConfigProblems", () => {
         assert.deepEqual(findAvatarConfigProblems({ eyeType: "Wink" }), []);
     });
 
+    it("skips the assistant's name, which shares the avatar group", () => {
+        assert.deepEqual(findAvatarConfigProblems({ name: "Jeeves", eyeType: "Wink" }), []);
+        assert.equal(normalizeAvatarConfig({ name: "Jeeves" }).eyeType, DEFAULT_AVATAR.eyeType);
+    });
+
     it("names unknown options, bad values and bad colors", () => {
         const problems = findAvatarConfigProblems({
             eyeType: "Laser",

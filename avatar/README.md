@@ -2,7 +2,7 @@
 
 The assistant's face for the familiar web UI and plugin pages: an [Avataaars](https://getavataaars.com/) avatar as a React component — static, animated, or as a `data:` URL.
 
-The avatar is configured in `config.yml` under `core.assistantAvatar` (usually through the web UI's **Settings → Avatar** editor). The data model — option values, defaults, validation — lives in `@getfamiliar/shared/avatar`; this package only draws.
+The avatar is configured in `config.yml` in the top-level `avatar` group (next to the assistant's `avatar.name`) (usually through the web UI's **Settings → Avatar** editor). The data model — option values, defaults, validation — lives in `@getfamiliar/shared/avatar`; this package only draws.
 
 ## Usage in a plugin page
 
