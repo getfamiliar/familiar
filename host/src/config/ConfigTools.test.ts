@@ -84,6 +84,18 @@ describe("config tools", () => {
         assert.deepEqual(result.pendingReload, ["mail.allowSend"]);
     });
 
+    it("config_get returns the whole subtree at a non-leaf key", async () => {
+        const mail = (await call("config_get", { key: "mail" })) as { key: string; value: unknown };
+        assert.equal(mail.key, "mail");
+        assert.deepEqual(mail.value, { allowSend: false });
+
+        const core = (await call("config_get", { key: "core" })) as { value: unknown };
+        assert.deepEqual(core.value, {
+            postgresPassword: MASKED_SECRET_VALUE,
+            defaultChatChannel: "cli",
+        });
+    });
+
     it("config_set writes a value, keeps comments, and refuses secrets", async () => {
         await call("config_set", { key: "mail.allowSend", value: true });
         assert.match(readFileSync(configFile, "utf-8"), /allowSend: true # keep this comment/);
