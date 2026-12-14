@@ -9,6 +9,14 @@ export interface TranscriptTurn {
     readonly startMs: number;
 }
 
+/** The call so far, split for a handover to a background task ({@link CallTranscript.takeHandover}). */
+export interface TranscriptHandover {
+    /** Turns earlier handovers already took, oldest first. */
+    readonly earlierTurns: readonly TranscriptTurn[];
+    /** Turns spoken since the previous handover, oldest first. */
+    readonly newTurns: readonly TranscriptTurn[];
+}
+
 /** A transcript fragment as the Live codec parses it. */
 export interface TranscriptFragment {
     readonly speaker: Speaker;
@@ -41,6 +49,8 @@ export class CallTranscript {
     private readonly turns: TranscriptTurn[] = [];
     private readonly open = new Map<Speaker, OpenTurn>();
     private readonly onTurn: (turn: TranscriptTurn) => void;
+    /** Text of each turn as last handed over by {@link takeHandover}, by {@link handoverKey}. */
+    private readonly handedText = new Map<string, string>();
 
     /**
      * @param onTurn Called for every finished turn, in the order they finish.
@@ -104,6 +114,42 @@ export class CallTranscript {
     }
 
     /**
+     * Split the call so far for a handover to a background task: the
+     * turns spoken since the previous handover (including utterances
+     * still being spoken) and the turns before them, which earlier
+     * handovers already took. Marks the new turns as handed over. A turn
+     * that was handed over while still open and has grown since is split:
+     * its old words count as earlier, only its new words as new — so no
+     * text is handed over as new twice.
+     *
+     * @param maxNewTurns How many new turns at most (the latest win).
+     * @param maxEarlierTurns How many earlier turns at most (the latest win).
+     * @returns Both parts, oldest first; `newTurns` is empty when nothing was said since.
+     */
+    takeHandover(maxNewTurns: number, maxEarlierTurns: number): TranscriptHandover {
+        const earlierTurns: TranscriptTurn[] = [];
+        const newTurns: TranscriptTurn[] = [];
+        for (const turn of this.recent(Number.POSITIVE_INFINITY)) {
+            const key = handoverKey(turn);
+            const handedText = this.handedText.get(key);
+            this.handedText.set(key, turn.text);
+            if (handedText === undefined || !turn.text.startsWith(handedText)) {
+                newTurns.push(turn);
+                continue;
+            }
+            earlierTurns.push({ ...turn, text: handedText });
+            const newText = turn.text.slice(handedText.length).trim();
+            if (newText !== "") {
+                newTurns.push({ ...turn, text: newText });
+            }
+        }
+        return {
+            earlierTurns: earlierTurns.slice(-maxEarlierTurns),
+            newTurns: newTurns.slice(-maxNewTurns),
+        };
+    }
+
+    /**
      * Close a speaker's open utterance and report it.
      *
      * @param speaker The speaker.
@@ -119,6 +165,17 @@ export class CallTranscript {
         this.turns.push(finished);
         this.onTurn(finished);
     }
+}
+
+/**
+ * Identity of a turn across its open and finished state: a speaker has
+ * at most one utterance starting at a given audio offset.
+ *
+ * @param turn The turn.
+ * @returns `<speaker>:<startMs>`.
+ */
+function handoverKey(turn: TranscriptTurn): string {
+    return `${turn.speaker}:${turn.startMs}`;
 }
 
 /**

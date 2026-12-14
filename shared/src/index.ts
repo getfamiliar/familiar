@@ -18,9 +18,12 @@ export {
     type ApprovalStatus,
     type ApprovalsApi,
     type ApprovalView,
+    type PluginApprovalOutcome,
+    type PluginApprovalRequest,
 } from "./Approval.js";
 export {
     ASSISTANT_AVATAR_CONFIG_KEY,
+    AVATAR_NAME_FIELD,
     AVATAR_OPTION_VALUES,
     type AvatarConfig,
     type AvatarEyebrowType,
@@ -169,6 +172,12 @@ export {
     ModelNotSupported,
     type ModelProviderDescriptor,
 } from "./ModelMetaData.js";
+export {
+    type ModelRefCatalogue,
+    type ResolvedModelRef,
+    resolveModelRef,
+    STANDARD_MODEL_ALIASES,
+} from "./ModelRef.js";
 export { renderMarkdownToHtml } from "./markdownHtml.js";
 export { escapeTableCell, markdownTable, writeMarkdown } from "./markdownOutput.js";
 export { renderMarkdown } from "./markdownTerminal.js";
@@ -181,9 +190,11 @@ export type {
     EmitOptions,
     EmittedEventDescriptor,
     HostContext,
+    HostLanguageModel,
     McpClient,
     McpInfo,
     PluginHostManifest,
+    PluginImageSpec,
     PluginManifest,
     PluginTool,
     PluginToolCallContext,
@@ -243,6 +254,7 @@ export {
 export { isHiddenScratchFile, type ScratchFile, scratchSpillFileName } from "./Scratch.js";
 export {
     isSecretInputMatch,
+    type OneTimeValueRequest,
     SECRET_INPUT_CHANGED_CHANNEL,
     SECRET_INPUT_MAX_PATTERN_CHARS,
     SECRET_INPUT_MAX_VALUE_BYTES,
@@ -363,6 +375,8 @@ export {
     type MountWebPage,
     type WebAssistantIdentity,
     type WebPageContext,
+    type WebPageCrumb,
+    type WebPageHeader,
     type WebPageEntry,
     type WebPageModule,
     type WebPluginSocket,

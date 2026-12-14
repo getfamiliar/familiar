@@ -34,6 +34,7 @@ import {
     type FileReadSummary,
     type FileReadSummaryOptions,
     type HostContext,
+    type HostLanguageModel,
     type Logger,
     MAX_CHAT_HISTORY_PAGE,
     type MailApi,
@@ -43,6 +44,10 @@ import {
     type NewEvent,
     type NotificationHandler,
     normalizeAvatarConfig,
+    type OneTimeValueRequest,
+    type PluginApprovalOutcome,
+    type PluginApprovalRequest,
+    type PluginImageSpec,
     type PostgresConnection,
     type PromptAppender,
     type PromptPlaceholderRegistration,
@@ -246,6 +251,13 @@ export interface HostContextImplDeps {
      */
     resolveProvider: (key: string) => Promise<ResolvedProvider | undefined>;
     /**
+     * Build a host-side language model through the bastion, backing
+     * `ctx.inference.languageModel`. Wired to `PluginHost.languageModel`.
+     */
+    languageModel: (modelRef?: string) => Promise<HostLanguageModel>;
+    /** Pull or build a plugin image, backing `ctx.images.ensure`. */
+    ensureImage: (spec: PluginImageSpec) => Promise<string>;
+    /**
      * Shared workspace watcher backing `ctx.workspace`. Optional because
      * one-shot CLI invocations (`familiar <plugin> …`) do not spin one
      * up; daemon contexts always pass it. When absent, every
@@ -301,6 +313,8 @@ export class HostContextImpl implements HostContext {
         decide: (request: ApprovalDecisionRequest): Promise<ApprovalDecisionResult> =>
             this.deps.approvals.decide(request, this.deps.pluginId),
         listPending: (): Promise<readonly ApprovalView[]> => this.deps.approvals.listPending(),
+        request: (request: PluginApprovalRequest): Promise<PluginApprovalOutcome> =>
+            this.deps.approvals.requestForPlugin(this.deps.pluginId, request),
     };
 
     readonly secretInput: SecretInputApi = {
@@ -323,6 +337,14 @@ export class HostContextImpl implements HostContext {
             this.deps.secretInput.isDaemon
                 ? this.deps.secretInput.cancel(cancellation)
                 : this.deps.secretInputDaemon.cancel(cancellation),
+        requestValue: (request: OneTimeValueRequest): Promise<string | null> => {
+            if (!this.deps.secretInput.isDaemon) {
+                return Promise.reject(
+                    new Error("ctx.secretInput.requestValue works in the daemon only."),
+                );
+            }
+            return this.deps.secretInput.requestValue(this.deps.pluginId, request);
+        },
     };
 
     readonly toolWaits: ToolWaitsApi = {
@@ -553,6 +575,12 @@ export class HostContextImpl implements HostContext {
             key: string,
         ): Promise<{ apiKey: string; npmPackage: string; apiEndpoint?: string } | undefined> =>
             this.deps.resolveProvider(key),
+        languageModel: (modelRef?: string): Promise<HostLanguageModel> =>
+            this.deps.languageModel(modelRef),
+    };
+
+    readonly images = {
+        ensure: (spec: PluginImageSpec): Promise<string> => this.deps.ensureImage(spec),
     };
 
     get daemonDownSignal(): AbortSignal {

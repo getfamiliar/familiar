@@ -794,6 +794,13 @@ CREATE TABLE IF NOT EXISTS secret_input_requests (
   settled_by       text
 );
 
+-- One-time values (a 2FA code a plugin needs during a run): is_one_time
+-- requests hand the value to the waiting plugin and never store it;
+-- secret_name then only labels the request. Plugin requests may have no
+-- agentrun (e.g. a browser test run started from the web UI).
+ALTER TABLE secret_input_requests ADD COLUMN IF NOT EXISTS is_one_time boolean NOT NULL DEFAULT false;
+ALTER TABLE secret_input_requests ALTER COLUMN agentrun_id DROP NOT NULL;
+
 CREATE INDEX IF NOT EXISTS secret_input_requests_status_idx
   ON secret_input_requests (status, channel, created_at);
 

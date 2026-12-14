@@ -17,7 +17,7 @@ export const DEFAULT_LIVE_VOICE = "marin";
  * `PROMPT.md`, filled by the host when a call starts.
  */
 export const LIVE_PLACEHOLDERS = {
-    /** The assistant's name (`core.assistantName`). */
+    /** The assistant's name (`avatar.name`). */
     assistantName: "ASSISTANT_NAME",
     /** Local wall-clock time at call start, with weekday and timezone. */
     currentTime: "CURRENT_TIME",

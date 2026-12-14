@@ -17,6 +17,7 @@ function view(id: string, status: SecretInputView["status"] = "pending"): Secret
         description: null,
         pattern: "tok-\\d+",
         isOverwrite: false,
+        isOneTime: false,
         channel: "cli",
         status,
         createdAt: "2026-12-05T12:00:00.000Z",

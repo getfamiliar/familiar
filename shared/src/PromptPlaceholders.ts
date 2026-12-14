@@ -65,7 +65,7 @@ export const CORE_PROMPT_PLACEHOLDERS: readonly PromptPlaceholderDefinition[] = 
     },
     {
         name: "ASSISTANT_NAME",
-        description: "The assistant's name from `core.assistantName` (default `Familiar`).",
+        description: "The assistant's name from `avatar.name` (default `Familiar`).",
         kind: "static",
     },
     {

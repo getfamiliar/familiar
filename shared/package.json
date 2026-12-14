@@ -52,10 +52,19 @@
         "wrap-ansi": "^9.0.2"
     },
     "devDependencies": {
+        "@ai-sdk/provider": "^4.0.36",
         "@biomejs/biome": "^2.4.12",
         "@types/luxon": "^3.7.1",
         "@types/node": "^22",
         "@types/pg": "^8.11.10",
         "typescript": "^6.0.3"
+    },
+    "peerDependencies": {
+        "@ai-sdk/provider": "^4.0.36"
+    },
+    "peerDependenciesMeta": {
+        "@ai-sdk/provider": {
+            "optional": true
+        }
     }
 }

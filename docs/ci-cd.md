@@ -150,7 +150,7 @@ It is resolved and imported from the project's `node_modules`, exactly like a fi
 
 ## Container images
 
-Four images back a running instance:
+Four images back a running instance, a fifth comes with the browser plugin:
 
 | Image | Role |
 | --- | --- |
@@ -158,6 +158,7 @@ Four images back a running instance:
 | `familiar-bastion-bridge-img` | socat sidecar bridging the agent's isolated network to the host bastion |
 | `familiar-mcp-runtime-npm` | Generic Node runtime for `source: npm` MCP servers |
 | `familiar-mcp-runtime-pypi` | Generic Python runtime for `source: pypi` MCP servers |
+| `familiar-browser` | Browser plugin: sandboxed Chromium under Xvfb with the Stagehand engine extension and Consent-O-Matic (own build context `plugins/browser/image`; CI stages the extension of the pinned Stagehand version first) |
 
 ### Build vs. pull
 

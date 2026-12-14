@@ -137,13 +137,46 @@ export interface WebPageContext {
     readonly assistant: WebAssistantIdentity;
     /** Navigate the web UI to another route. */
     navigate(to: string): void;
+    /** The web UI's header row, shared with the page. */
+    readonly header: WebPageHeader;
+}
+
+/** One breadcrumb entry a page adds after its menu entry. */
+export interface WebPageCrumb {
+    readonly label: string;
+    /**
+     * Route to go to on click (omit for the current view). A route below
+     * the page's `basePath` is pushed with `history.pushState` followed by
+     * a `popstate` event, so the page's own router picks it up without a
+     * reload; other routes load normally.
+     */
+    readonly href?: string;
+}
+
+/** What a page may put into the web UI's header row. */
+export interface WebPageHeader {
+    /**
+     * Breadcrumb entries after the page's menu entry; the last names the
+     * current view. While there are any, the menu entry itself links to
+     * its route (the page's start view). Reset when the page unmounts.
+     *
+     * @param crumbs Entries, empty for the page's start view.
+     */
+    setCrumbs(crumbs: readonly WebPageCrumb[]): void;
+    /**
+     * Element filling the rest of the header row right of the breadcrumb,
+     * for the page's own badges and actions. The page renders into it (a
+     * React page through a portal) and gives it the same style scope as
+     * its container; it is emptied by the page on unmount.
+     */
+    readonly slot: HTMLElement;
 }
 
 /** How the assistant presents itself in the web UI. */
 export interface WebAssistantIdentity {
-    /** `core.assistantName`, default `Familiar`. */
+    /** `avatar.name`, default `Familiar`. */
     readonly name: string;
-    /** `core.assistantAvatar`, completed with defaults. */
+    /** The `avatar` group's options, completed with defaults. */
     readonly avatar: AvatarConfig;
 }
 

@@ -52,6 +52,13 @@ export class PostgresConnection {
     private pool: Pool | undefined;
     private listenClient: Client | undefined;
     private listenClientReady: Promise<Client> | undefined;
+    /**
+     * Serializes LISTEN / UNLISTEN on the shared LISTEN client: several
+     * subscribers (events, agentruns, approvals, tool waits) start at once,
+     * and overlapping `client.query` calls on one client are deprecated
+     * (removed in pg@9).
+     */
+    private listenCommands: Promise<unknown> = Promise.resolve();
     private readonly handlersByChannel = new Map<string, Set<NotificationHandler>>();
 
     constructor(config: PostgresConnectionConfig) {
@@ -94,7 +101,7 @@ export class PostgresConnection {
         handlers.add(handler);
 
         if (isFirstSubscriber) {
-            await client.query(`LISTEN ${channel}`);
+            await this.runListenCommand(client, `LISTEN ${channel}`);
         }
     }
 
@@ -112,9 +119,22 @@ export class PostgresConnection {
         if (handlers.size === 0) {
             this.handlersByChannel.delete(channel);
             if (this.listenClient) {
-                await this.listenClient.query(`UNLISTEN ${channel}`);
+                await this.runListenCommand(this.listenClient, `UNLISTEN ${channel}`);
             }
         }
+    }
+
+    /**
+     * Run a command on the LISTEN client after the previous one finished.
+     *
+     * @param client The LISTEN client.
+     * @param sql The command.
+     */
+    private runListenCommand(client: Client, sql: string): Promise<unknown> {
+        const run = this.listenCommands.then(() => client.query(sql));
+        // A failed command must not block the ones queued after it.
+        this.listenCommands = run.catch(() => undefined);
+        return run;
     }
 
     /** End the pool and the LISTEN client. Idempotent. */

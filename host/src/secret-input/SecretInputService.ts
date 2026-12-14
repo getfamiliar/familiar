@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import {
     type AgentRunRow,
     type ConfigService,
+    EventBus,
     type EventRow,
     isSecretInputMatch,
     isValidSecretName,
     type Logger,
     type NotificationHandler,
+    type OneTimeValueRequest,
     type PluginSecrets,
     type PostgresConnection,
     SECRET_INPUT_CHANGED_CHANNEL,
@@ -72,6 +74,8 @@ export interface SecretInputServiceDeps {
     readonly settleWait: (waitId: string) => Promise<boolean>;
     /** The host's database connection (LISTEN for {@link SecretInputService.subscribe}). */
     readonly connect: () => Promise<PostgresConnection>;
+    /** Event lookup for plugin requests; the bus by default. */
+    readonly getEvent?: (eventId: string) => Promise<EventRow | undefined>;
     readonly log: Logger;
 }
 
@@ -98,6 +102,8 @@ export class SecretInputService {
     private readonly deps: SecretInputServiceDeps;
     private applier: SecretApplier | undefined;
     private sweepTimer: NodeJS.Timeout | undefined;
+    /** One-time requests whose caller waits in this process: id → hand-over. */
+    private readonly oneTimeWaiters = new Map<string, (value: string | null) => void>();
 
     /** @param deps Store, channels, config, secret store, wait settler, logger. */
     constructor(deps: SecretInputServiceDeps) {
@@ -203,6 +209,73 @@ export class SecretInputService {
     }
 
     /**
+     * Ask the user for a one-time value for a plugin (`ctx.secretInput.requestValue`).
+     * Shown like a secret request on the routed channel; the entered value
+     * is handed to the waiting caller and never stored or logged.
+     *
+     * @param pluginId Asking plugin (labels the request).
+     * @param input What to ask, origin event, optional abort.
+     * @returns The value, or `null` when cancelled, expired or aborted.
+     * @throws {Error} When no channel can take the input or showing it failed.
+     */
+    async requestValue(pluginId: string, input: OneTimeValueRequest): Promise<string | null> {
+        const event = this.deps.getEvent
+            ? await this.deps.getEvent(input.originEventId)
+            : await new EventBus(await this.deps.connect()).getById(input.originEventId);
+        if (event === undefined) {
+            throw new Error(`event ${input.originEventId} not found`);
+        }
+        const route = resolveUserChannel(
+            event,
+            this.deps.config.getString("core.defaultChatChannel", null),
+            this.deps.isRedirected,
+        );
+        const channelId = route.channel;
+        const channel = channelId === null ? undefined : this.deps.channels.get(channelId);
+        if (channelId === null || channel === undefined) {
+            throw new Error(
+                `${channelId === null ? "No chat channel is configured (core.defaultChatChannel)" : `Chat channel "${channelId}" cannot take protected input`}; one-time values can only be entered in ${this.describeSupportedChannels()}.`,
+            );
+        }
+        if (input.signal?.aborted) {
+            return null;
+        }
+        const row = await this.deps.store.create({
+            id: randomUUID(),
+            waitId: null,
+            originEventId: event.id,
+            agentrunId: input.agentrunId ?? null,
+            secretName: `one-time/${pluginId}`,
+            title: input.title,
+            description: input.description ?? null,
+            pattern: input.pattern ?? null,
+            isOverwrite: false,
+            isOneTime: true,
+            channel: channelId,
+            expiresAt: new Date(Date.now() + this.ttlMs()).toISOString(),
+        });
+        const value = new Promise<string | null>((resolve) => {
+            this.oneTimeWaiters.set(row.id, resolve);
+        });
+        input.signal?.addEventListener("abort", () => void this.settleAsSystem(row, "cancelled"), {
+            once: true,
+        });
+        try {
+            const messageRef = await channel.show(toSecretInputView(row));
+            await this.deps.store.setMessageRef(row.id, messageRef);
+        } catch (err) {
+            await this.settleAsSystem(row, "cancelled");
+            throw new Error(
+                `Showing the input "${input.title}" in chat channel "${channelId}" failed: ${errorText(err)}`,
+            );
+        }
+        this.deps.log.info(
+            `secret input ${row.id}: one-time value "${input.title}" for plugin ${pluginId} (event ${event.id}) shown in chat channel ${channelId}`,
+        );
+        return value;
+    }
+
+    /**
      * @param waitId The tool wait of a parked `ask_secret` call.
      * @returns The request it waits on, or `undefined`.
      */
@@ -276,6 +349,9 @@ export class SecretInputService {
             );
             return rejected(problem);
         }
+        if (row.isOneTime) {
+            return this.handOver(row, submission);
+        }
         try {
             await this.deps.secrets().set(row.secretName, submission.value, { label: row.title });
         } catch (err) {
@@ -312,8 +388,53 @@ export class SecretInputService {
             `secret input ${row.id} for secret ${row.secretName} cancelled by ${cancellation.cancelledBy}`,
         );
         this.closeInChannel(settled);
+        this.releaseOneTime(settled);
         await this.wake(settled);
         return { isAccepted: true, message: "Cancelled; nothing was stored." };
+    }
+
+    /**
+     * Give a one-time value to its waiting caller; nothing is stored.
+     *
+     * @param row The open one-time request.
+     * @param submission The entry.
+     * @returns The result for the channel.
+     */
+    private async handOver(
+        row: SecretInputRow,
+        submission: SecretInputSubmission,
+    ): Promise<SecretInputResult> {
+        const waiter = this.oneTimeWaiters.get(row.id);
+        if (waiter === undefined) {
+            await this.settleAsSystem(row, "expired");
+            return rejected(
+                "Nobody waits for this value any more (the run ended or the daemon restarted).",
+            );
+        }
+        const settled = await this.deps.store.settle(row.id, "stored", submission.submittedBy);
+        if (settled === undefined) {
+            return rejected("This request is no longer open.");
+        }
+        this.oneTimeWaiters.delete(row.id);
+        this.deps.log.info(
+            `secret input ${row.id}: one-time value handed over, entered by ${submission.submittedBy} in chat channel ${row.channel}`,
+        );
+        this.closeInChannel(settled);
+        waiter(submission.value);
+        return { isAccepted: true, message: "Sent; it is used once and not stored." };
+    }
+
+    /**
+     * End the wait of a one-time request without a value.
+     *
+     * @param row The request.
+     */
+    private releaseOneTime(row: SecretInputRow): void {
+        const waiter = this.oneTimeWaiters.get(row.id);
+        if (waiter !== undefined) {
+            this.oneTimeWaiters.delete(row.id);
+            waiter(null);
+        }
     }
 
     /**
@@ -384,6 +505,7 @@ export class SecretInputService {
         }
         this.deps.log.info(`secret input ${row.id} for secret ${row.secretName} ${status}`);
         this.closeInChannel(settled);
+        this.releaseOneTime(settled);
         await this.wake(settled);
     }
 

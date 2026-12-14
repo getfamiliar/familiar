@@ -23,6 +23,8 @@ export interface ActiveMenuPath {
     readonly item: string;
     /** Sub-entry label, when a child matched. */
     readonly child?: string;
+    /** Route of the matched entry. */
+    readonly route: string;
 }
 
 /**
@@ -48,9 +50,11 @@ export function findActiveMenuPath(
         }
     };
     for (const item of menu) {
-        consider(item.route, { item: item.label });
+        if (item.route !== undefined) {
+            consider(item.route, { item: item.label, route: item.route });
+        }
         for (const child of item.children ?? []) {
-            consider(child.route, { item: item.label, child: child.label });
+            consider(child.route, { item: item.label, child: child.label, route: child.route });
         }
     }
     return (best as { path: ActiveMenuPath } | null)?.path ?? null;

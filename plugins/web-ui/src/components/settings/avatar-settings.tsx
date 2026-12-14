@@ -245,7 +245,7 @@ async function saveAvatar(avatar: AvatarConfig): Promise<AvatarConfig> {
  * preview. Options are grouped in cards (as many columns as fit), each
  * value shown as a thumbnail of the avatar wearing it; options without
  * effect (hat color without a hat …) are hidden. Saving writes
- * `core.assistantAvatar` and updates brand, favicon and plugin pages.
+ * the `avatar` group of `config.yml` and updates brand, favicon and plugin pages.
  *
  * @param props.savedAvatar The stored avatar.
  * @param props.onSaved Called with the avatar after a successful save.

@@ -53,6 +53,7 @@ import {
 import { ContainerConfigGateway } from "../container-bridge/ContainerConfigGateway.js";
 import { ContainerToolsGateway } from "../container-bridge/ContainerToolsGateway.js";
 import { ContainerToolsRegistry } from "../container-bridge/ContainerToolsRegistry.js";
+import { ensurePluginImage } from "../container-bridge/PluginImages.js";
 import { CronjobScheduler } from "../cron/CronjobScheduler.js";
 import { DirectoryGc } from "../cron/DirectoryGc.js";
 import { DEFAULT_FILE_READ_RETENTION_DAYS, FileReadsGc } from "../cron/FileReadsGc.js";
@@ -686,6 +687,9 @@ export const startCommand = defineCommand({
                 webMenuRegistry: pluginHost.webMenu,
                 webPluginRegistry: pluginHost.webPlugins,
                 resolveProvider: (key) => pluginHost.resolveProvider(key),
+                languageModel: (modelRef) => pluginHost.languageModel(modelRef),
+                ensureImage: (spec) =>
+                    ensurePluginImage(boot, spec, log.child({ component: "cron-scheduler" })),
                 workspaceWatcher,
                 // Daemon-internal context: the daemon owns its own shutdown,
                 // so there's no "other daemon" to watch. A fresh, never-

@@ -1,0 +1,18 @@
+{
+    "BrowserSignin": 0,
+    "SyncDisabled": true,
+    "ComponentUpdatesEnabled": false,
+    "MetricsReportingEnabled": false,
+    "TranslateEnabled": false,
+    "SpellCheckServiceEnabled": false,
+    "SearchSuggestEnabled": false,
+    "BackgroundModeEnabled": false,
+    "DefaultBrowserSettingEnabled": false,
+    "PasswordManagerEnabled": false,
+    "AutofillAddressEnabled": false,
+    "AutofillCreditCardEnabled": false,
+    "DownloadDirectory": "/downloads",
+    "PromptForDownloadLocation": false,
+    "PasswordLeakDetectionEnabled": false,
+    "SafeBrowsingProtectionLevel": 0
+}

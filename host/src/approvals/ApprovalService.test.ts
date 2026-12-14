@@ -145,6 +145,7 @@ class FakeApprovalStore {
                 row.originId === originId &&
                 row.id !== exceptId &&
                 row.status === "pending" &&
+                row.waitingToolCallId !== null &&
                 (state === undefined || state === "done" || state === "failed")
             );
         });
@@ -458,5 +459,100 @@ describe("ApprovalService", () => {
             text: `/approve ${id2} deny not today`,
         });
         assert.equal(t2.store.rows.get(id2)?.feedback, "not today");
+    });
+
+    describe("plugin approvals", () => {
+        const ask = (
+            t: ReturnType<typeof setup>,
+            extra: Partial<Parameters<typeof t.service.requestForPlugin>[1]> = {},
+        ) =>
+            t.service.requestForPlugin("browser", {
+                originEventId: "7",
+                title: "Submit the order",
+                summary: "The automation shop-order will submit the order now.",
+                details: { automation: "shop-order", step: "Submit the order" },
+                ...extra,
+            });
+
+        it("delivers with the plugin's summary, without a summary run, and resolves allowed", async () => {
+            const t = setup();
+            const outcome = ask(t);
+            await drain();
+            assert.equal(t.summaries.length, 0, "no summary handler for plugin approvals");
+            assert.equal(t.channel.sent.length, 1);
+            assert.equal(
+                t.channel.sent[0].summary,
+                "The automation shop-order will submit the order now.",
+            );
+            assert.equal(t.channel.sent[0].tool, "browser: Submit the order");
+            const id = t.channel.sent[0].id;
+            await t.service.decide({
+                id,
+                channelId: "telegram",
+                decision: "allow",
+                decidedBy: "telegram:1",
+            });
+            assert.deepEqual(await outcome, { allowed: true });
+            await drain();
+            assert.equal(t.store.rows.get(id)?.status, "consumed");
+            assert.equal(t.executed.length, 0, "the host executes nothing for plugin approvals");
+        });
+
+        it("passes a denial with the user's feedback", async () => {
+            const t = setup();
+            const outcome = ask(t);
+            await drain();
+            await t.service.decide({
+                id: t.channel.sent[0].id,
+                channelId: "telegram",
+                decision: "deny",
+                feedback: "not this month",
+                decidedBy: "telegram:1",
+            });
+            assert.deepEqual(await outcome, {
+                allowed: false,
+                reason: "denied",
+                feedback: "not this month",
+            });
+        });
+
+        it("is withdrawn when the plugin aborts", async () => {
+            const t = setup();
+            const controller = new AbortController();
+            const outcome = ask(t, { signal: controller.signal });
+            await drain();
+            controller.abort();
+            const result = await outcome;
+            assert.equal(result.allowed, false);
+            assert.equal(result.allowed === false && result.reason, "withdrawn");
+        });
+
+        it("is not superseded as an orphan by a tool approval of the same event", async () => {
+            const t = setup();
+            const outcome = ask(t);
+            await drain();
+            const pluginId = t.channel.sent[0].id;
+            pendingId(await t.request("r1", ARGS));
+            await drain();
+            assert.equal(t.store.rows.get(pluginId)?.status, "pending");
+            await t.service.decide({
+                id: pluginId,
+                channelId: "telegram",
+                decision: "allow",
+                decidedBy: "telegram:1",
+            });
+            assert.deepEqual(await outcome, { allowed: true });
+        });
+
+        it("is unavailable without an origin event", async () => {
+            const t = setup();
+            const result = await t.service.requestForPlugin("browser", {
+                originEventId: "404",
+                title: "x",
+                summary: "y",
+                details: {},
+            });
+            assert.equal(result.allowed === false && result.reason, "unavailable");
+        });
     });
 });

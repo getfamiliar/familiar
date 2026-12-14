@@ -198,7 +198,8 @@ export class LiveCall {
             log: this.log,
             callId: this.id,
             transportKind: transport.kind,
-            recentTurns: (maxTurns) => this.transcript.recent(maxTurns),
+            takeHandover: (maxNewTurns, maxEarlierTurns) =>
+                this.transcript.takeHandover(maxNewTurns, maxEarlierTurns),
             deliver: (delegationId, text) => this.deliver(delegationId, text),
             reportProgress: (delegationId, text) => this.reportProgress(delegationId, text),
             notifyClient: (frame) => this.notifyClient(frame),

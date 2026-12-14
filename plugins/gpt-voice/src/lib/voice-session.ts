@@ -6,6 +6,16 @@ import {
 } from "ai";
 import { CALL_SOCKET_PATH } from "@/host/VoiceProtocol";
 
+/**
+ * Audio the page may hold for playback before the SDK gives up on it.
+ * GPT-Live streams a reply faster than real time, so a long answer (a
+ * spoken background result) easily exceeds the SDK's default of 2 s.
+ */
+export const MAX_PLAYBACK_BUFFER_SECONDS = 60;
+
+/** Start of the SDK's error when the playback buffer overflowed. */
+const PLAYBACK_BUFFER_FULL_MESSAGE = "Realtime audio playback buffer is full";
+
 /** Options of a {@link VoiceSession}. */
 export interface VoiceSessionOptions {
     /** Absolute `ws(s)://` URL of the plugin's call socket. */
@@ -39,10 +49,31 @@ export class VoiceSession extends Experimental_AbstractRealtimeSession {
                 { api: "live" },
             ),
             api: { websocket: options.socketUrl },
+            maxPlaybackBufferSeconds: MAX_PLAYBACK_BUFFER_SECONDS,
             onEvent: options.onEvent,
-            onError: options.onError,
+            onError: (error) => this.handleError(error, options.onError),
         });
         this.onState = options.onState;
+    }
+
+    /**
+     * Pass errors on, except a playback buffer overflow: the SDK then
+     * pauses playback for good and expects `resumePlayback()`, so resume
+     * at once at the live edge (the backlog is dropped) instead of
+     * leaving the call silent.
+     *
+     * @param error The SDK's error.
+     * @param onError The caller's handler.
+     */
+    private handleError(error: Error, onError: (error: Error) => void): void {
+        if (!error.message.startsWith(PLAYBACK_BUFFER_FULL_MESSAGE)) {
+            onError(error);
+            return;
+        }
+        console.warn(`gpt-voice: ${error.message} — resuming at the live edge`);
+        this.resumePlayback().catch((resumeError: unknown) =>
+            onError(resumeError instanceof Error ? resumeError : new Error(String(resumeError))),
+        );
     }
 
     /**

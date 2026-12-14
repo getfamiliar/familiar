@@ -1,3 +1,4 @@
+import type { LanguageModelV4 } from "@ai-sdk/provider";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { CommandDef } from "citty";
 import type { AgentRunRow } from "./AgentRun.js";
@@ -190,6 +191,32 @@ export interface McpInfo {
      * them how to interpret it. Always non-empty.
      */
     readonly package: string;
+}
+
+/** A model built by `ctx.inference.languageModel`. */
+export interface HostLanguageModel {
+    readonly model: LanguageModelV4;
+    /** `<provider>/<modelId>` after alias resolution, for logs and records. */
+    readonly label: string;
+    readonly provider: string;
+    readonly modelId: string;
+    /** The `inference.aliases` key the ref was resolved through, if any. */
+    readonly alias?: string;
+}
+
+/** A plugin-owned docker image for `ctx.images.ensure`. */
+export interface PluginImageSpec {
+    /**
+     * Image name: local tag and published name under the registry
+     * (e.g. `familiar-browser`). Lower kebab case.
+     */
+    readonly name: string;
+    /** Absolute path of the docker build context (build mode). */
+    readonly buildContext: string;
+    /** Dockerfile relative to `buildContext`; `Dockerfile` by default. */
+    readonly dockerfile?: string;
+    /** Runs before a build (e.g. stage files into the context). Not called when pulling. */
+    readonly prepare?: () => Promise<void>;
 }
 
 export interface HostContext {
@@ -407,13 +434,13 @@ export interface HostContext {
     /** Version of the running familiar host (the `@getfamiliar/host` package version, e.g. `0.4.2`). */
     readonly familiarVersion: string;
     /**
-     * The assistant's name (`core.assistantName`, default `Familiar`),
+     * The assistant's name (`avatar.name`, default `Familiar`),
      * read on every access so it follows `familiar config reload`. Use it
      * wherever the assistant names itself to the user (UI branding, voice).
      */
     readonly assistantName: string;
     /**
-     * The assistant's avatar (`core.assistantAvatar`, completed with
+     * The assistant's avatar (the `avatar` group, completed with
      * defaults), read on every access. Render it with `@getfamiliar/avatar`.
      */
     readonly assistantAvatar: AvatarConfig;
@@ -489,6 +516,35 @@ export interface HostContext {
         resolveProvider(
             key: string,
         ): Promise<{ apiKey: string; npmPackage: string; apiEndpoint?: string } | undefined>;
+        /**
+         * Build an AI SDK language model for a host-side caller. The ref
+         * means the same as a handler's `model:` — an `inference.aliases`
+         * key (`fast` / `smart` fall back to `defaultModel` when unset), a
+         * bare id under the default provider, or `<provider>/<modelId>`;
+         * omitted → `inference.defaultModel`. Calls go through the
+         * bastion's `/llm/<provider>/` reverse proxy, so the plugin never
+         * holds a provider key and the proxy's capture covers its calls.
+         * Config is read per call. Daemon only (needs the bastion).
+         *
+         * @throws If the provider has no key or its SDK package is unsupported.
+         */
+        languageModel(modelRef?: string): Promise<HostLanguageModel>;
+    };
+    /**
+     * Docker images a plugin runs (sidecars, runtimes). Follows the
+     * daemon's image mode: in `build` mode (dev / monorepo) the image is
+     * built from `buildContext` after running `prepare`; in `pull` mode
+     * (installed) the version-pinned published image
+     * `<registry>/<name>:<tag>` is pulled once and tagged `<name>`.
+     */
+    readonly images: {
+        /**
+         * Make `name` available locally.
+         *
+         * @returns The local image tag to `docker run` (= `name`).
+         * @throws If the build or pull fails.
+         */
+        ensure(spec: PluginImageSpec): Promise<string>;
     };
     /**
      * Access to MCPs declared in `config/mcp.yml`. `getList()` returns

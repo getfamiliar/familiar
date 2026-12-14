@@ -35,8 +35,10 @@ export interface NewApproval {
     readonly tool: string;
     readonly args: Record<string, unknown>;
     readonly channel: string | null;
-    readonly waitingAgentrunId: string;
-    readonly waitingToolCallId: string;
+    /** The parked run; null for plugin approvals without a run. */
+    readonly waitingAgentrunId: string | null;
+    /** The parked tool call; null for plugin approvals (no container wake-up). */
+    readonly waitingToolCallId: string | null;
     /** UTC ISO-8601 deadline. */
     readonly expiresAt: string;
 }
@@ -318,6 +320,7 @@ export class ApprovalStore {
             `SELECT a.* FROM approvals a
              LEFT JOIN agentruns r ON r.id = a.waiting_agentrun_id
              WHERE a.origin_id = $1 AND a.id <> $2 AND a.status = 'pending'
+               AND a.waiting_tool_call_id IS NOT NULL
                AND (r.id IS NULL OR r.state IN ('done', 'failed'))`,
             [originId, exceptId],
         );

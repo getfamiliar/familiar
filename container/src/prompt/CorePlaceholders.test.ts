@@ -66,13 +66,13 @@ describe("config-backed placeholders", () => {
     });
 
     it("renders the configured assistant name, trimmed", () => {
-        process.env[CONFIG_VAR] = JSON.stringify({ "core.assistantName": "  Jeeves " });
+        process.env[CONFIG_VAR] = JSON.stringify({ "avatar.name": "  Jeeves " });
         assert.equal(CORE_PLACEHOLDER_RESOLVERS.ASSISTANT_NAME?.(ctx), "Jeeves");
     });
 
     it("falls back to Familiar when the assistant name is unset or blank", () => {
         assert.equal(CORE_PLACEHOLDER_RESOLVERS.ASSISTANT_NAME?.(ctx), "Familiar");
-        process.env[CONFIG_VAR] = JSON.stringify({ "core.assistantName": "   " });
+        process.env[CONFIG_VAR] = JSON.stringify({ "avatar.name": "   " });
         assert.equal(CORE_PLACEHOLDER_RESOLVERS.ASSISTANT_NAME?.(ctx), "Familiar");
     });
 });

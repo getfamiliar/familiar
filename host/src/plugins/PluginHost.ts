@@ -3,6 +3,7 @@ import type {
     ConfigService,
     EmittedEventDescriptor,
     HostContext,
+    HostLanguageModel,
     Logger,
     ModelMetaData,
     ModelProviderDescriptor,
@@ -34,6 +35,7 @@ import { CalendarService } from "../calendar/CalendarService.js";
 import { CalendarStore } from "../calendar/CalendarStore.js";
 import { buildCalendarTools } from "../calendar/CalendarTools.js";
 import { inspectPidFile } from "../commands/pidfile.js";
+import { ensurePluginImage } from "../container-bridge/PluginImages.js";
 import { PostgresContainer } from "../db/PostgresContainer.js";
 import { MailRegistry } from "../mail/MailRegistry.js";
 import { MailSafety } from "../mail/MailSafety.js";
@@ -42,6 +44,7 @@ import { buildMailStyleTools } from "../mail/MailStyleTools.js";
 import { buildMailTools } from "../mail/MailTools.js";
 import { McpRegistry } from "../mcp/McpRegistry.js";
 import { PluginMcpService } from "../mcp/PluginMcpService.js";
+import { buildHostLanguageModel } from "../models/HostLanguageModels.js";
 import { inferenceKeyName, listInferenceProviderKeys } from "../models/InferenceKeys.js";
 import { ModelMetadataService } from "../models/ModelMetadataService.js";
 import type { ResolvedProvider } from "../models/ProviderResolution.js";
@@ -174,6 +177,8 @@ export class PluginHost {
     private toolsRegistry: PluginToolsRegistry | undefined;
     private workspaceWatcher: WorkspaceWatcher | undefined;
     private bastionBaseUrl: string = DEFAULT_BASTION_BASE_URL;
+    /** Bastion token; the token file's value until {@link setBastionEndpoint}. */
+    private bastionToken: string | undefined;
     private connection: PostgresConnection | undefined;
     private prepared = false;
     /**
@@ -430,6 +435,30 @@ export class PluginHost {
      * @returns The ids of the inference providers that have an API key in
      *   the secret store (`inference/keys/<id>`), sorted.
      */
+    /**
+     * Build a host-side language model (backing `ctx.inference.languageModel`).
+     *
+     * @param modelRef Alias, bare id or `<provider>/<id>`; default model when omitted.
+     * @returns The model and its resolved label.
+     * @throws If the provider isn't configured or unsupported, or no bastion token is known.
+     */
+    languageModel(modelRef?: string): Promise<HostLanguageModel> {
+        return buildHostLanguageModel(modelRef, {
+            config: this.config,
+            listProviders: () => this.listInferenceProviders(),
+            npmPackageOf: async (provider) => (await this.resolveProvider(provider))?.npmPackage,
+            bastion: () => {
+                const token = this.bastionToken ?? readBastionTokenFile(this.boot);
+                if (token === undefined || token === null || token.length === 0) {
+                    throw new Error(
+                        "Host-side models need the bastion token, but the daemon has not published one.",
+                    );
+                }
+                return { baseUrl: this.bastionBaseUrl, token };
+            },
+        });
+    }
+
     async listInferenceProviders(): Promise<string[]> {
         return listInferenceProviderKeys(this.inferenceSecrets());
     }
@@ -577,6 +606,7 @@ export class PluginHost {
      */
     setBastionEndpoint(url: string, token: string): void {
         this.bastionBaseUrl = url;
+        this.bastionToken = token;
         this.mcpService.setBastionEndpoint(url, token);
     }
 
@@ -1327,6 +1357,13 @@ export class PluginHost {
             webMenuRegistry: this.webMenuRegistry,
             webPluginRegistry: this.webPluginRegistry,
             resolveProvider: (key) => this.resolveProvider(key),
+            languageModel: (modelRef) => this.languageModel(modelRef),
+            ensureImage: (spec) =>
+                ensurePluginImage(
+                    this.boot,
+                    spec,
+                    this.log.child({ component: `plugin:${pluginId}` }),
+                ),
             workspaceWatcher: this.workspaceWatcher,
             daemonDownSignal: this.daemonDownController.signal,
         });

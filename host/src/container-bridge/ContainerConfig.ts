@@ -1,3 +1,4 @@
+import { ASSISTANT_NAME_CONFIG_KEY } from "@getfamiliar/shared";
 import type { HostConfigService } from "../utils/ConfigService.js";
 
 /**
@@ -88,7 +89,7 @@ export const FORWARDED_CONTAINER_CONFIG_KEYS: readonly string[] = [
     "core.toolDefinitionsContextFraction",
     "core.toolHeuristicRunWindow",
     "core.timezone",
-    "core.assistantName",
+    ASSISTANT_NAME_CONFIG_KEY,
     "inference.defaultProvider",
     "inference.defaultModel",
     "inference.aliases",

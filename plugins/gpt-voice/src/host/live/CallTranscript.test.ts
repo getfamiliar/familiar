@@ -62,6 +62,53 @@ describe("CallTranscript", () => {
         );
     });
 
+    it("hands over each turn's words as new only once", () => {
+        const transcript = new CallTranscript(() => {});
+        transcript.add(fragment("user", " Wie wird das Wetter?", 0));
+        transcript.add(fragment("assistant", " Ich schaue nach", 3000));
+        assert.deepEqual(transcript.takeHandover(16, 16), {
+            earlierTurns: [],
+            newTurns: [
+                { speaker: "user", text: "Wie wird das Wetter?", startMs: 0 },
+                { speaker: "assistant", text: "Ich schaue nach", startMs: 3000 },
+            ],
+        });
+        assert.deepEqual(transcript.takeHandover(16, 16).newTurns, []);
+        // The assistant's open turn continues, then the user asks something new.
+        transcript.add(fragment("assistant", " dem Wetter.", 3400));
+        transcript.add(fragment("user", " Und morgen?", 8000));
+        assert.deepEqual(transcript.takeHandover(16, 16), {
+            earlierTurns: [
+                { speaker: "user", text: "Wie wird das Wetter?", startMs: 0 },
+                { speaker: "assistant", text: "Ich schaue nach", startMs: 3000 },
+            ],
+            newTurns: [
+                { speaker: "assistant", text: "dem Wetter.", startMs: 3000 },
+                { speaker: "user", text: "Und morgen?", startMs: 8000 },
+            ],
+        });
+    });
+
+    it("limits both parts to their latest turns", () => {
+        const transcript = new CallTranscript(() => {});
+        transcript.add(fragment("user", " eins", 0));
+        transcript.add(fragment("assistant", " zwei", 5000));
+        assert.deepEqual(
+            transcript.takeHandover(1, 16).newTurns.map((turn) => turn.text),
+            ["zwei"],
+        );
+        transcript.add(fragment("user", " drei", 10_000));
+        const handover = transcript.takeHandover(16, 1);
+        assert.deepEqual(
+            handover.earlierTurns.map((turn) => turn.text),
+            ["zwei"],
+        );
+        assert.deepEqual(
+            handover.newTurns.map((turn) => turn.text),
+            ["drei"],
+        );
+    });
+
     it("formats turns as labelled lines", () => {
         assert.equal(
             formatTranscript([

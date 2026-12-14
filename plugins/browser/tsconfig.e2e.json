@@ -1,0 +1,8 @@
+{
+    "extends": "./tsconfig.host.json",
+    "compilerOptions": {
+        "noEmit": true,
+        "rootDir": "./src"
+    },
+    "include": ["src/host/**/*", "src/e2e/**/*"]
+}

@@ -1,6 +1,8 @@
 import path from "node:path";
 import {
     ASSISTANT_AVATAR_CONFIG_KEY,
+    ASSISTANT_NAME_CONFIG_KEY,
+    AVATAR_NAME_FIELD,
     definePlugin,
     type HostContext,
     WebStaticAssets,
@@ -86,8 +88,14 @@ export default definePlugin({
                 get assistant() {
                     return { name: ctx.assistantName, avatar: ctx.assistantAvatar };
                 },
-                saveAssistantAvatar: (avatar) =>
-                    ctx.config.set(ASSISTANT_AVATAR_CONFIG_KEY, avatar),
+                saveAssistantAvatar: (avatar) => {
+                    // The name shares the group: write it back with the options.
+                    const name = ctx.config.getValue(ASSISTANT_NAME_CONFIG_KEY);
+                    return ctx.config.set(
+                        ASSISTANT_AVATAR_CONFIG_KEY,
+                        name === undefined ? avatar : { [AVATAR_NAME_FIELD]: name, ...avatar },
+                    );
+                },
                 listMenuItems: () => ctx.web.listMenuItems(),
                 listPages: () => ctx.web.listPages(),
                 approvals: ctx.approvals,

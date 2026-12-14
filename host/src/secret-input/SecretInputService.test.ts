@@ -150,6 +150,12 @@ function setup(options: { config?: Record<string, unknown> } = {}) {
         getValue: (key: string) => values[key],
         getString: (key: string, fallback?: unknown) => values[key] ?? fallback,
     } as unknown as ConfigService;
+    const events: Record<string, EventRow> = {
+        "7": { id: "7", topic: "mail:new", isChat: false } as unknown as EventRow,
+        "8": { id: "8", isChat: true, preferredChatChannelId: "web" } as unknown as EventRow,
+        "9": { id: "9", isChat: true, preferredChatChannelId: "telegram" } as unknown as EventRow,
+        "10": { id: "10", isChat: true, preferredChatChannelId: "voice" } as unknown as EventRow,
+    };
     const service = new SecretInputService({
         store: store as unknown as SecretInputStore,
         channels,
@@ -163,18 +169,13 @@ function setup(options: { config?: Record<string, unknown> } = {}) {
         connect: async () => {
             throw new Error("no database in this test");
         },
+        getEvent: async (id) => events[id],
         log,
     });
     service.attachDaemon(async (name) => {
         applied.push(name);
         return `# Config reloaded\n\nApplied ${name}.`;
     });
-    const events: Record<string, EventRow> = {
-        "7": { id: "7", topic: "mail:new", isChat: false } as unknown as EventRow,
-        "8": { id: "8", isChat: true, preferredChatChannelId: "web" } as unknown as EventRow,
-        "9": { id: "9", isChat: true, preferredChatChannelId: "telegram" } as unknown as EventRow,
-        "10": { id: "10", isChat: true, preferredChatChannelId: "voice" } as unknown as EventRow,
-    };
     const ask = (eventId: string, waitId: string, args: Record<string, unknown>) =>
         service.request({
             event: events[eventId],
@@ -328,6 +329,68 @@ describe("SecretInputService", () => {
         );
         assert.equal((await service.outcomeOf("w1"))?.status, "cancelled");
         assert.deepEqual(settledWaits, ["w1"]);
+    });
+});
+
+describe("SecretInputService one-time values", () => {
+    it("hands the value to the waiting plugin and never stores it", async () => {
+        const { service, web, secrets, settledWaits, applied } = setup();
+        const pending = service.requestValue("browser", {
+            originEventId: "8",
+            title: "SMS code",
+            pattern: "[0-9]{6}",
+        });
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(web.shown.length, 1);
+        assert.equal(web.shown[0].isOneTime, true);
+        const id = web.shown[0].id;
+        const wrong = await service.submit({
+            id,
+            channelId: "web",
+            value: "abc",
+            submittedBy: "web:me",
+        });
+        assert.equal(wrong.isAccepted, false);
+        const result = await service.submit({
+            id,
+            channelId: "web",
+            value: "123456",
+            submittedBy: "web:me",
+        });
+        assert.equal(result.isAccepted, true);
+        assert.equal(await pending, "123456");
+        assert.equal(
+            JSON.stringify(secrets).includes("123456"),
+            false,
+            "nothing written to the secret store",
+        );
+        assert.deepEqual(applied, []);
+        assert.deepEqual(settledWaits, []);
+    });
+
+    it("returns null when the user cancels or the caller aborts", async () => {
+        const { service, web } = setup();
+        const cancelled = service.requestValue("browser", { originEventId: "8", title: "Code" });
+        await new Promise((resolve) => setImmediate(resolve));
+        await service.cancel({ id: web.shown[0].id, channelId: "web", cancelledBy: "web:me" });
+        assert.equal(await cancelled, null);
+        const controller = new AbortController();
+        const aborted = service.requestValue("browser", {
+            originEventId: "8",
+            title: "Code",
+            signal: controller.signal,
+        });
+        await new Promise((resolve) => setImmediate(resolve));
+        controller.abort();
+        assert.equal(await aborted, null);
+    });
+
+    it("refuses channels without protected input (messengers)", async () => {
+        const { service } = setup();
+        await assert.rejects(
+            service.requestValue("browser", { originEventId: "9", title: "Code" }),
+            /cannot take protected input/,
+        );
     });
 });
 

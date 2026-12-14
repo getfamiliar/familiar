@@ -150,6 +150,8 @@ export interface ChatSecretRequestDto {
     readonly pattern: string | null;
     /** Whether an existing secret of that name is replaced. */
     readonly isOverwrite: boolean;
+    /** A one-time value (e.g. a 2FA code) handed over once, never stored. */
+    readonly isOneTime: boolean;
     /** ISO timestamps. */
     readonly createdAt: string;
     readonly expiresAt: string;

@@ -22,10 +22,10 @@ export interface UiAssetHandler {
 export interface ShellSource {
     /** Version of the running familiar host. */
     readonly familiarVersion: string;
-    /** The assistant's name and avatar (`core.assistantName` / `core.assistantAvatar`). */
+    /** The assistant's name and avatar (`avatar.name` / the `avatar` group). */
     readonly assistant: WebAssistantIdentity;
     /**
-     * Store the assistant's avatar in `core.assistantAvatar`.
+     * Store the assistant's avatar in the `avatar` group, keeping `avatar.name`.
      *
      * @param avatar A complete, valid avatar.
      */

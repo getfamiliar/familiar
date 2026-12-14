@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
     AgentRunBus,
     type AgentRunRow,
@@ -11,6 +12,8 @@ import {
     type EventRow,
     type Logger,
     type NewEvent,
+    type PluginApprovalOutcome,
+    type PluginApprovalRequest,
     type PostgresConnection,
     ToolError,
 } from "@getfamiliar/shared";
@@ -180,6 +183,8 @@ export class ApprovalService {
     private sweepTimer: NodeJS.Timeout | undefined;
     /** Serializes delivery passes so one chat approval per channel is shown at a time. */
     private deliveryChain: Promise<void> = Promise.resolve();
+    /** Plugin approvals waiting in this process: approval id → outcome. */
+    private readonly pluginWaiters = new Map<string, (outcome: PluginApprovalOutcome) => void>();
 
     /** @param deps Store, config, channels, tool resolver, emitter, logger. */
     constructor(deps: ApprovalServiceDeps) {
@@ -258,6 +263,101 @@ export class ApprovalService {
             default:
                 return this.createApproval({ hash, tool, args, agentrun, event, input });
         }
+    }
+
+    /**
+     * A plugin asks the user to allow an action (`ctx.approvals.request`).
+     * Same table, routing, delivery and decisions as tool approvals, but
+     * nothing is executed by the host and no container run is woken: the
+     * outcome resolves the returned promise. The plugin's summary replaces
+     * the summary handler.
+     *
+     * @param pluginId Asking plugin.
+     * @param request What to allow.
+     * @returns The decision.
+     */
+    async requestForPlugin(
+        pluginId: string,
+        request: PluginApprovalRequest,
+    ): Promise<PluginApprovalOutcome> {
+        const event = await this.deps.bus.getEvent(request.originEventId);
+        if (event === undefined) {
+            return {
+                allowed: false,
+                reason: "unavailable",
+                feedback: `event ${request.originEventId} not found`,
+            };
+        }
+        if (request.signal?.aborted) {
+            return { allowed: false, reason: "withdrawn" };
+        }
+        const maxPending = this.deps.config.getNumber(
+            "approval.maxPending",
+            DEFAULT_APPROVAL_MAX_PENDING,
+        );
+        if ((await this.deps.store.countPending()) >= maxPending) {
+            return {
+                allowed: false,
+                reason: "unavailable",
+                feedback: `too many open approval requests (approval.maxPending = ${maxPending})`,
+            };
+        }
+        const route = this.routeFor(event);
+        if (route.channel === null) {
+            return {
+                allowed: false,
+                reason: "unavailable",
+                feedback: "no chat channel to ask on (core.defaultChatChannel)",
+            };
+        }
+        const row = await this.deps.store.create({
+            id: generateApprovalId(),
+            hash: `plugin:${pluginId}:${randomUUID()}`,
+            originType: route.originType,
+            originId: event.id,
+            originTopic: event.topic,
+            tool: `${pluginId}: ${request.title}`.slice(0, 200),
+            args: request.details,
+            channel: route.channel,
+            waitingAgentrunId: request.agentrunId ?? null,
+            waitingToolCallId: null,
+            expiresAt: new Date(Date.now() + this.ttlMs()).toISOString(),
+        });
+        const outcome = new Promise<PluginApprovalOutcome>((resolve) => {
+            this.pluginWaiters.set(row.id, resolve);
+        });
+        request.signal?.addEventListener(
+            "abort",
+            () => {
+                void this.deps.store
+                    .decide(row.id, {
+                        status: "superseded",
+                        feedback: "withdrawn by the plugin",
+                        decidedBy: SYSTEM_DECIDER,
+                        decidedVia: pluginId,
+                    })
+                    .then((decided) => {
+                        if (decided !== undefined) {
+                            this.afterSettled(decided);
+                        }
+                    })
+                    .catch((err: unknown) =>
+                        this.deps.log.warn(
+                            `approval ${row.id}: withdrawing failed: ${errorText(err)}`,
+                        ),
+                    );
+            },
+            { once: true },
+        );
+        this.deps.log.info(
+            `approval ${row.id} created by plugin ${pluginId} ("${request.title}", ${row.originType} origin, event ${event.id} [${event.topic}]), channel ${row.channel}, expires ${row.expiresAt}`,
+        );
+        await this.deps.store.markPrepared(
+            row.id,
+            request.summary.trim().slice(0, MAX_SUMMARY_CHARS) || null,
+        );
+        void this.pump();
+        return outcome;
     }
 
     /**
@@ -700,6 +800,7 @@ export class ApprovalService {
      * the next queued chat approval out.
      */
     private afterSettled(row: ApprovalRow): void {
+        this.settlePluginWaiter(row);
         this.deps.log.info(
             `approval ${row.id} for tool ${row.tool} (event ${row.originId} [${row.originTopic}]) ${row.status} by ${row.decidedBy ?? "?"} via ${row.decidedVia ?? "?"}${row.feedback ? ` — feedback: ${row.feedback}` : ""}`,
         );
@@ -714,6 +815,36 @@ export class ApprovalService {
             });
         }
         void this.pump();
+    }
+
+    /**
+     * Resolve a plugin approval's waiter; an allowed one is consumed at once
+     * (the plugin acts on it, nothing is executed here).
+     *
+     * @param row The settled approval.
+     */
+    private settlePluginWaiter(row: ApprovalRow): void {
+        const waiter = this.pluginWaiters.get(row.id);
+        if (waiter === undefined) {
+            return;
+        }
+        this.pluginWaiters.delete(row.id);
+        if (row.status === "allowed") {
+            void this.deps.store.consume(row.id).catch((err: unknown) => {
+                this.deps.log.warn(
+                    `approval ${row.id}: marking it consumed failed: ${errorText(err)}`,
+                );
+            });
+            waiter({ allowed: true });
+            return;
+        }
+        const reason =
+            row.status === "expired"
+                ? "expired"
+                : row.status === "superseded"
+                  ? "withdrawn"
+                  : "denied";
+        waiter({ allowed: false, reason, ...(row.feedback ? { feedback: row.feedback } : {}) });
     }
 
     /** Consume an allowed approval and execute exactly its stored arguments. */

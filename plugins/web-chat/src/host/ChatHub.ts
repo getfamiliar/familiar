@@ -598,6 +598,7 @@ function toSecretRequestDto(view: SecretInputView): ChatSecretRequestDto {
         description: view.description,
         pattern: view.pattern,
         isOverwrite: view.isOverwrite,
+        isOneTime: view.isOneTime,
         createdAt: view.createdAt,
         expiresAt: view.expiresAt,
         settledBy: view.settledBy,

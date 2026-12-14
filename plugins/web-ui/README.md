@@ -45,7 +45,7 @@ The CLI adds new npm packages to `dependencies`. Move them to `devDependencies`,
 The controller serves JSON under `/api`:
 
 - `GET /api/shell` returns what the app shell needs: the signed-in user (`user`: `login`, `displayName`, `via`), the `assistant` (`name`, `avatar`), the familiar `version`, the sidebar `menu` and the plugin `pages`.
-- `PUT /api/settings/avatar` stores the assistant's avatar in `core.assistantAvatar` (via `ctx.config.set`, comments in `config.yml` survive). Missing options are completed with defaults; unknown options or values are refused with `400` and the problems, nothing is written.
+- `PUT /api/settings/avatar` stores the assistant's avatar in the `avatar` group of `config.yml` (via `ctx.config.set`, comments survive, `avatar.name` is kept). Missing options are completed with defaults; unknown options or values are refused with `400` and the problems, nothing is written.
 
 Unknown `/api/*` routes get a JSON 404. Every other path is served as UI.
 

@@ -656,6 +656,7 @@ function secretView(id: string, status: SecretInputView["status"] = "pending"): 
         description: "From the example dashboard.",
         pattern: "sk-.*",
         isOverwrite: false,
+        isOneTime: false,
         channel: "web",
         status,
         createdAt: "2026-12-05T12:00:00.000Z",

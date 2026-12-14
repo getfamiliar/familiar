@@ -5,7 +5,7 @@ import {
     type StepResultRow,
 } from "@getfamiliar/shared";
 import { type HostFrame, VOICE_BACKGROUND_TOPIC, VOICE_CHAT_CHANNEL } from "../VoiceProtocol.js";
-import { formatTranscript, type TranscriptTurn } from "./CallTranscript.js";
+import { formatTranscript, type TranscriptHandover } from "./CallTranscript.js";
 import { formatStepProgress } from "./StepProgress.js";
 
 /**
@@ -15,8 +15,17 @@ import { formatStepProgress } from "./StepProgress.js";
  */
 export const DEFAULT_TRANSCRIPT_SETTLE_MS = 800;
 
-/** Turns of conversation handed to a background task. */
+/**
+ * Turns spoken since the previous delegation handed to a background
+ * task at most — its actual task.
+ */
 export const BACKGROUND_TRANSCRIPT_TURNS = 16;
+
+/**
+ * Turns from before the previous delegation handed to a background task
+ * at most, as context only (other tasks handled them).
+ */
+export const BACKGROUND_CONTEXT_TURNS = 16;
 
 /**
  * Longest text per context append (spoken commentary or silent
@@ -40,8 +49,12 @@ export interface DelegationBrokerDeps {
     readonly log: Logger;
     readonly callId: string;
     readonly transportKind: CallTransportKind;
-    /** The latest turns of the call, including what is being said right now. */
-    readonly recentTurns: (maxTurns: number) => readonly TranscriptTurn[];
+    /**
+     * The turns spoken since the previous delegation (all of the call for
+     * the first), including what is being said right now, and the turns
+     * before them; marks the new ones as handed over.
+     */
+    readonly takeHandover: (maxNewTurns: number, maxEarlierTurns: number) => TranscriptHandover;
     /** Deliver text for a delegation (spoken while the call lasts, else to the default chat). */
     readonly deliver: (delegationId: string, text: string) => void;
     /** Silent progress of a delegation (a finished step of its run) for the voice model. */
@@ -63,7 +76,10 @@ export interface DelegationBrokerDeps {
  * GPT-Live's `session.delegation.created` carries only an id, no task
  * text — the voice model expects the backend to work it out from the
  * conversation. So each delegation becomes a `voice:background` event
- * whose prompt is the recent transcript (data only; what to do with it
+ * whose prompt is the transcript since the previous delegation — the
+ * voice model sums up the task aloud right before delegating — followed
+ * by the conversation before it, marked as context that other tasks
+ * already handled (data only; what to do with it
  * is policy in `workspace/voice/background.md`). Every finished step of
  * the run goes to the voice model as a silent progress note for the
  * delegation; the run's result is delivered back for the same
@@ -89,7 +105,7 @@ export class DelegationBroker {
     async onDelegationCreated(delegationId: string): Promise<void> {
         const deps = this.deps;
         await sleep(deps.transcriptSettleMs ?? DEFAULT_TRANSCRIPT_SETTLE_MS);
-        const turns = deps.recentTurns(BACKGROUND_TRANSCRIPT_TURNS);
+        const handover = deps.takeHandover(BACKGROUND_TRANSCRIPT_TURNS, BACKGROUND_CONTEXT_TURNS);
         let eventId: string;
         let settled: Promise<string>;
         const progress = { isSettled: false, sentCount: 0 };
@@ -118,7 +134,7 @@ export class DelegationBroker {
                 {
                     topic: VOICE_BACKGROUND_TOPIC,
                     isExactTopic: true,
-                    prompt: buildBackgroundPrompt(turns),
+                    prompt: buildBackgroundPrompt(handover),
                     payload: {
                         callId: deps.callId,
                         delegationId,
@@ -187,16 +203,26 @@ export class DelegationBroker {
 }
 
 /**
- * Build the prompt of a `voice:background` event: the recent
- * conversation. Data only — the instructions are the handler's; call id
- * and transport are in the event payload.
+ * Build the prompt of a `voice:background` event: the conversation
+ * since the previous delegation (the task), then the conversation before
+ * it, marked as context only. Data only — the instructions are the
+ * handler's; call id and transport are in the event payload.
  *
- * @param turns Recent turns, oldest first.
+ * @param handover New and earlier turns, each oldest first.
  * @returns The prompt.
  */
-export function buildBackgroundPrompt(turns: readonly TranscriptTurn[]): string {
-    const conversation = turns.length === 0 ? "(no transcript yet)" : formatTranscript(turns);
-    return `The voice assistant delegated a task to you. Conversation so far, latest last:\n\n${conversation}`;
+export function buildBackgroundPrompt(handover: TranscriptHandover): string {
+    const conversation =
+        handover.newTurns.length === 0 ? "(nothing new said)" : formatTranscript(handover.newTurns);
+    const sections = [
+        `Your delegated task is connected to the following conversation, latest last:\n\n${conversation}`,
+    ];
+    if (handover.earlierTurns.length > 0) {
+        sections.push(
+            `The following was spoken before, but is NOT your task. It was processed in other delegations. Use it only for additional context:\n\n${formatTranscript(handover.earlierTurns)}`,
+        );
+    }
+    return sections.join("\n\n");
 }
 
 /**

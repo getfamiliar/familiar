@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import {
     ASSISTANT_AVATAR_CONFIG_KEY,
+    ASSISTANT_NAME_CONFIG_KEY,
     findAvatarConfigProblems,
     type Logger,
 } from "@getfamiliar/shared";
@@ -93,7 +94,7 @@ export function lintConfigFile(path: string): ConfigLintResult {
     optionalLogSystemPromptMode(config, "core.logSystemPrompt", warnings);
     optionalIanaTimezone(config, "core.timezone", warnings);
     optionalString(config, "core.defaultCalendar", warnings);
-    optionalString(config, "core.assistantName", warnings);
+    optionalString(config, ASSISTANT_NAME_CONFIG_KEY, warnings);
     lintAssistantAvatar(config, warnings);
     optionalStringOrStringList(config, "core.writablePaths", warnings);
     optionalPipRequirements(config, "python.packages", errors);
@@ -380,7 +381,7 @@ function optionalLogSystemPromptMode(
 }
 
 /**
- * Validate `core.assistantAvatar`: unknown options or values are
+ * Validate the `avatar` group: unknown options or values are
  * warnings, because rendering falls back to the default per option.
  *
  * @param root Parsed config root.

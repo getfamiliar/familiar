@@ -23,7 +23,7 @@ AI SDK realtime session  ──WS──▶  /plugins/gpt-voice/socket ──▶ 
 
 - **The browser never sees the API key.** The page runs the AI SDK's `Experimental_AbstractRealtimeSession` with the GPT-Live codec in relay mode. It speaks the OpenAI Live wire format to the plugin's WebSocket, which the core authenticates like every web UI request (plus a same-origin check). The host opens the real session with the key.
 - **The host decides the session.** The page's `session.start` settings are ignored. The host starts the session with the settings from `workspace/voice/live.md`, client delegation and 24 kHz PCM audio. After that only audio and mute frames from the page are relayed; every server frame goes back to the page.
-- **Background work is the normal assistant.** When GPT-Live delegates a task, it sends only an id, no task text. So each delegation becomes an event `voice:background` whose prompt is the recent conversation transcript.
+- **Background work is the normal assistant.** When GPT-Live delegates a task, it sends only an id, no task text. So each delegation becomes an event `voice:background` whose prompt is the conversation transcript since the previous delegation as the task, followed by the earlier conversation marked as context that other delegations already handled (so no task is worked on twice); the voice model is told to sum up the task aloud right before delegating, so that summary is part of it.
   - The handler `voice/background.md` works out the request and does it with the usual tools.
   - Its result is sent back for the delegation (`session.commentary.append`), and GPT-Live says it in its own words.
   - Progress notes from `send_chat` on the channel `voice` are spoken too.

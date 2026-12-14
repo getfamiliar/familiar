@@ -1,6 +1,7 @@
 import type {
     MountWebPage,
     WebAssistantIdentity,
+    WebPageCrumb,
     WebPageEntry,
     WebPrincipal,
 } from "@getfamiliar/shared";
@@ -49,12 +50,15 @@ function moduleUrlOf(page: WebPageEntry): string {
  * Content area of a plugin page: loads the page's ES module and lets it
  * render into a container (`mount(container, context)`), unmounting it
  * on change. Shows a spinner while loading and the error when the module
- * fails.
+ * fails. A path change inside the page (its own `pushState` routing) does
+ * not remount it: the page gets the path it was mounted at.
  *
  * @param props.page The page owning the current route.
  * @param props.pathname Current browser path.
  * @param props.user The signed-in user.
  * @param props.assistant The assistant's name and avatar.
+ * @param props.headerSlot The header row's slot for the page (mounting waits for it).
+ * @param props.setCrumbs Breadcrumb entries after the page's menu entry.
  * @returns The container.
  */
 export function PluginPage({
@@ -62,18 +66,24 @@ export function PluginPage({
     pathname,
     user,
     assistant,
+    headerSlot,
+    setCrumbs,
 }: {
     readonly page: WebPageEntry;
     readonly pathname: string;
     readonly user: WebPrincipal;
     readonly assistant: WebAssistantIdentity;
+    readonly headerSlot: HTMLElement | null;
+    readonly setCrumbs: (crumbs: readonly WebPageCrumb[]) => void;
 }) {
     const containerRef = useRef<HTMLDivElement>(null);
+    const pathnameRef = useRef(pathname);
+    pathnameRef.current = pathname;
     const [state, setState] = useState<"loading" | "mounted" | { error: string }>("loading");
 
     useEffect(() => {
         const container = containerRef.current;
-        if (container === null) {
+        if (container === null || headerSlot === null) {
             return;
         }
         let unmount: (() => void) | null = null;
@@ -91,10 +101,11 @@ export function PluginPage({
                 }
                 unmount = module.default(container, {
                     basePath: page.basePath,
-                    pathname,
+                    pathname: pathnameRef.current,
                     user,
                     assistant,
                     navigate: (to) => window.location.assign(to),
+                    header: { slot: headerSlot, setCrumbs },
                 });
                 setState("mounted");
             })
@@ -106,8 +117,9 @@ export function PluginPage({
         return () => {
             isCancelled = true;
             unmount?.();
+            setCrumbs([]);
         };
-    }, [page, pathname, user, assistant]);
+    }, [page, user, assistant, headerSlot, setCrumbs]);
 
     return (
         <div className="relative flex min-h-0 flex-1 flex-col">

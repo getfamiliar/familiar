@@ -26,17 +26,20 @@
  */
 export const DEFAULT_WRITABLE_PATHS: readonly string[] = ["wiki/**", "files/**"];
 
-/** Config key of the assistant's name (web UI branding, `{ASSISTANT_NAME}`). */
-export const ASSISTANT_NAME_CONFIG_KEY = "core.assistantName";
+/**
+ * Config key of the assistant's name (web UI branding, `{ASSISTANT_NAME}`),
+ * inside the `avatar` group (`ASSISTANT_AVATAR_CONFIG_KEY`).
+ */
+export const ASSISTANT_NAME_CONFIG_KEY = "avatar.name";
 
-/** Assistant name when `core.assistantName` is unset or empty. */
+/** Assistant name when `avatar.name` is unset or empty. */
 export const DEFAULT_ASSISTANT_NAME = "Familiar";
 
 /**
  * Resolve the assistant's name from a raw config value: a non-blank
  * string (trimmed), otherwise {@link DEFAULT_ASSISTANT_NAME}.
  *
- * @param value Raw value of `core.assistantName`, or undefined.
+ * @param value Raw value of `avatar.name`, or undefined.
  * @returns The name to show and to render into prompts.
  */
 export function resolveAssistantName(value: unknown): string {

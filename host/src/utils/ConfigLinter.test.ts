@@ -393,10 +393,11 @@ describe("ConfigLinter — assistant avatar", () => {
 core:
   postgresPassword: secret
   defaultChatChannel: cli
-  assistantAvatar:
-    topType: Hat
-    eyeType: Laser
-    glasses: true
+avatar:
+  name: Jeeves
+  topType: Hat
+  eyeType: Laser
+  glasses: true
 inference:
   defaultProvider: openai
   defaultModel: gpt-5
@@ -404,9 +405,10 @@ inference:
         const result = lintConfigFile(file);
         assert.equal(result.ok, true, `unexpected errors: ${JSON.stringify(result.errors)}`);
         const warnings = result.warnings.join("\n");
-        assert.match(warnings, /core\.assistantAvatar: eyeType must be one of/);
-        assert.match(warnings, /core\.assistantAvatar: unknown option glasses/);
+        assert.match(warnings, /avatar: eyeType must be one of/);
+        assert.match(warnings, /avatar: unknown option glasses/);
         assert.doesNotMatch(warnings, /topType/);
+        assert.doesNotMatch(warnings, /name/);
     });
 });
 

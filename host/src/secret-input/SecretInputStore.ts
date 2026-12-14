@@ -5,12 +5,13 @@ export interface SecretInputRow {
     readonly id: string;
     readonly waitId: string | null;
     readonly originEventId: string;
-    readonly agentrunId: string;
+    readonly agentrunId: string | null;
     readonly secretName: string;
     readonly title: string;
     readonly description: string | null;
     readonly pattern: string | null;
     readonly isOverwrite: boolean;
+    readonly isOneTime: boolean;
     readonly channel: string;
     readonly messageRef: string | null;
     readonly status: SecretInputStatus;
@@ -26,12 +27,13 @@ export interface NewSecretInput {
     readonly id: string;
     readonly waitId: string | null;
     readonly originEventId: string;
-    readonly agentrunId: string;
+    readonly agentrunId: string | null;
     readonly secretName: string;
     readonly title: string;
     readonly description: string | null;
     readonly pattern: string | null;
     readonly isOverwrite: boolean;
+    readonly isOneTime?: boolean;
     readonly channel: string;
     /** UTC ISO-8601 deadline. */
     readonly expiresAt: string;
@@ -42,12 +44,13 @@ interface RawRow {
     id: string;
     wait_id: string | null;
     origin_event_id: string;
-    agentrun_id: string;
+    agentrun_id: string | null;
     secret_name: string;
     title: string;
     description: string | null;
     pattern: string | null;
     is_overwrite: boolean;
+    is_one_time: boolean | null;
     channel: string;
     message_ref: string | null;
     status: SecretInputStatus;
@@ -81,8 +84,8 @@ export class SecretInputStore {
         const rows = await this.query(
             `INSERT INTO secret_input_requests
                (id, wait_id, origin_event_id, agentrun_id, secret_name, title, description,
-                pattern, is_overwrite, channel, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                pattern, is_overwrite, channel, expires_at, is_one_time)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
              RETURNING *`,
             [
                 input.id,
@@ -96,6 +99,7 @@ export class SecretInputStore {
                 input.isOverwrite,
                 input.channel,
                 input.expiresAt,
+                input.isOneTime === true,
             ],
         );
         return mapRow(rows[0]);
@@ -219,6 +223,7 @@ export function toSecretInputView(row: SecretInputRow): SecretInputView {
         description: row.description,
         pattern: row.pattern,
         isOverwrite: row.isOverwrite,
+        isOneTime: row.isOneTime,
         channel: row.channel,
         status: row.status,
         createdAt: row.createdAt,
@@ -233,12 +238,13 @@ function mapRow(raw: RawRow): SecretInputRow {
         id: raw.id,
         waitId: raw.wait_id,
         originEventId: String(raw.origin_event_id),
-        agentrunId: String(raw.agentrun_id),
+        agentrunId: raw.agentrun_id === null ? null : String(raw.agentrun_id),
         secretName: raw.secret_name,
         title: raw.title,
         description: raw.description,
         pattern: raw.pattern,
         isOverwrite: raw.is_overwrite,
+        isOneTime: raw.is_one_time === true,
         channel: raw.channel,
         messageRef: raw.message_ref,
         status: raw.status,

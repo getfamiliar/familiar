@@ -187,13 +187,19 @@ export class SecretPrompter {
  * @returns Rendered lines.
  */
 export function describeRequest(view: SecretInputView): string {
-    const lines = [chalk.cyan.bold(`🔑 The assistant needs a secret: ${view.title}`)];
+    const lines = [
+        chalk.cyan.bold(
+            `🔑 ${view.isOneTime ? "A code is needed" : "The assistant needs a secret"}: ${view.title}`,
+        ),
+    ];
     if (view.description !== null) {
         lines.push(renderMarkdown(view.description).trimEnd());
     }
     lines.push(
         chalk.gray(
-            `Stored encrypted as ${view.secretName}${view.isOverwrite ? " (replaces the existing secret)" : ""}; the assistant never sees it. Leave empty to cancel.`,
+            view.isOneTime
+                ? "Used once and not stored; the assistant never sees it. Leave empty to cancel."
+                : `Stored encrypted as ${view.secretName}${view.isOverwrite ? " (replaces the existing secret)" : ""}; the assistant never sees it. Leave empty to cancel.`,
         ),
     );
     return lines.join("\n");

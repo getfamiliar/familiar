@@ -24,14 +24,30 @@ describe("splitIntoAppends", () => {
 
 describe("buildBackgroundPrompt", () => {
     it("lists the conversation without call metadata", () => {
-        const prompt = buildBackgroundPrompt([
-            { speaker: "user", text: "Was steht morgen an?", startMs: 0 },
-        ]);
+        const prompt = buildBackgroundPrompt({
+            earlierTurns: [],
+            newTurns: [{ speaker: "user", text: "Was steht morgen an?", startMs: 0 }],
+        });
         assert.doesNotMatch(prompt, /Voice call/);
+        assert.doesNotMatch(prompt, /NOT your task/);
         assert.match(prompt, /User: Was steht morgen an\?$/);
     });
 
-    it("says when there is no transcript yet", () => {
-        assert.match(buildBackgroundPrompt([]), /\(no transcript yet\)$/);
+    it("adds earlier turns after the task, marked as context only", () => {
+        const prompt = buildBackgroundPrompt({
+            earlierTurns: [{ speaker: "user", text: "Wie wird das Wetter?", startMs: 0 }],
+            newTurns: [{ speaker: "user", text: "Und morgen?", startMs: 5000 }],
+        });
+        assert.match(
+            prompt,
+            /User: Und morgen\?\n\nThe following was spoken before, but is NOT your task\. .*\n\nUser: Wie wird das Wetter\?$/,
+        );
+    });
+
+    it("says when nothing new was said", () => {
+        assert.match(
+            buildBackgroundPrompt({ earlierTurns: [], newTurns: [] }),
+            /\(nothing new said\)$/,
+        );
     });
 });

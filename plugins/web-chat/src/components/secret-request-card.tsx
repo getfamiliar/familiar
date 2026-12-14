@@ -92,14 +92,20 @@ export function SecretRequestCard({
         >
             <div className="flex items-center gap-2 font-medium">
                 <KeyRoundIcon className="size-4 text-sky-600" />
-                Secret needed: {request.title}
+                {request.isOneTime ? "Code needed" : "Secret needed"}: {request.title}
             </div>
             {request.description !== null && <Markdown text={request.description} />}
             <p className="text-muted-foreground text-xs">
-                Stored encrypted as <code className="font-mono">{request.secretName}</code>
-                {request.isOverwrite && " — replaces the existing secret of that name"}. The
-                assistant never sees the value · expires{" "}
-                {new Date(request.expiresAt).toLocaleString()}
+                {request.isOneTime ? (
+                    "Used once and not stored. The assistant never sees the value"
+                ) : (
+                    <>
+                        Stored encrypted as <code className="font-mono">{request.secretName}</code>
+                        {request.isOverwrite && " — replaces the existing secret of that name"}. The
+                        assistant never sees the value
+                    </>
+                )}{" "}
+                · expires {new Date(request.expiresAt).toLocaleString()}
             </p>
             <div className="flex flex-wrap items-center gap-2">
                 <Input

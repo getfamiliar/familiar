@@ -173,4 +173,43 @@ export interface ApprovalsApi {
     decide(request: ApprovalDecisionRequest): Promise<ApprovalDecisionResult>;
     /** Every pending approval, oldest first. */
     listPending(): Promise<readonly ApprovalView[]>;
+    /**
+     * Ask the user to allow something the plugin is about to do (not a
+     * tool call: e.g. a browser automation step the user marked "ask me").
+     * Goes through the same table, routing, channels and web UI page as
+     * tool approvals; the plugin supplies the summary. Routed like a tool
+     * approval of the origin event (a chat event asks on its channel,
+     * anything else on `core.defaultChatChannel`); expires after
+     * `approval.ttl`. Daemon only.
+     *
+     * @returns The decision; `unavailable` when no channel can ask or
+     *   `approval.maxPending` is reached.
+     */
+    request(request: PluginApprovalRequest): Promise<PluginApprovalOutcome>;
 }
+
+/** Input of {@link ApprovalsApi.request}. */
+export interface PluginApprovalRequest {
+    /** Event the action belongs to (routing, audit). */
+    readonly originEventId: string;
+    /** Agentrun waiting for the action, if any (audit). */
+    readonly agentrunId?: string;
+    /** Short name of the action, shown where tool names appear ("Submit the order"). */
+    readonly title: string;
+    /** Two or three sentences for the user: what will happen and why. */
+    readonly summary: string;
+    /** Parameters shown with the request (no secrets). */
+    readonly details: Record<string, unknown>;
+    /** Abort waiting; the request is withdrawn. */
+    readonly signal?: AbortSignal;
+}
+
+/** Outcome of {@link ApprovalsApi.request}. */
+export type PluginApprovalOutcome =
+    | { readonly allowed: true }
+    | {
+          readonly allowed: false;
+          readonly reason: "denied" | "expired" | "withdrawn" | "unavailable";
+          /** The user's text on a denial, or why it was unavailable. */
+          readonly feedback?: string;
+      };

@@ -489,3 +489,16 @@ inference:
 # tailscale:
 #   hostname: familiar          # device name → https://familiar.<tailnet>.ts.net
 #   # auth key (optional, unattended first login): `familiar secrets set tailscale/auth-key`
+
+# Browser automations plugin (optional; add @getfamiliar/plugin-browser to
+# config/plugins). Recorded, self-healing browser automations the agent
+# runs by id. All keys are optional; see docs/config.md and
+# plugins/browser/README.md.
+# browser:
+#   # Models per role, for every automation (model refs or inference.aliases keys).
+#   models:
+#     recorder: smart   # chat agent that records and edits automations (heaviest reasoning)
+#     pilot: fast       # in runs: fills the parameters and summarizes the result
+#     executor: fast    # every Stagehand call: finding elements, acting, reading, healing
+#     vision: vision    # reads extract steps marked "screenshot"; unset = no screenshot extracts
+#   maxConcurrent: 1    # browsers at once (runs and recordings)

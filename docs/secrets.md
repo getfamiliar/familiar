@@ -143,6 +143,8 @@ How `ask_secret` behaves:
 - **Pattern:** a value that doesn't match the pattern is refused and the input stays open. An empty value or Ctrl-C (CLI), or **Cancel** (web), declines.
 - **Audit:** the request (never the value) is kept in `secret_input_requests` with who settled it (`settled_by`). The write itself appears in `secret_access_log`.
 
+**One-time values.** A plugin sometimes needs a value once and must not keep it, e.g. the SMS code of a login a browser automation performs. `ctx.secretInput.requestValue({ originEventId, agentrunId?, title, description?, pattern?, signal? })` shows the same protected input (password card in the web chat, masked prompt in cli-chat; never messengers), routed by the origin event like `ask_secret`. The card says the value is used once and not stored. The entered value goes only to the waiting plugin: it is not written to the secret store, not logged, and not applied. The promise resolves to `null` when the user cancels, the request expires (`approval.ttl`) or `signal` aborts. The request row (`is_one_time`, never the value) stays for the audit; a value entered after a daemon restart is refused, because nobody waits for it any more.
+
 ## For plugin authors
 
 Declare the names your plugin may use in its manifest and use `ctx.secrets`:

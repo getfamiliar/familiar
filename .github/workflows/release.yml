@@ -135,6 +135,16 @@ jobs:
             file: mcp-runtime/pypi/Dockerfile
             hash_paths: mcp-runtime/pypi/Dockerfile
             build_args: ""
+          # Browser runtime of the browser plugin (Chromium + Xvfb + the
+          # Stagehand engine extension + Consent-O-Matic). Own build context;
+          # the extension is staged from the exact Stagehand version the
+          # plugin pins (fingerprint check), hence package.json in the hash.
+          - image: familiar-browser
+            file: plugins/browser/image/Dockerfile
+            context: plugins/browser/image
+            prepare: plugins/browser/image/stage-extension.sh
+            hash_paths: plugins/browser/image plugins/browser/package.json
+            build_args: ""
     env:
       VERSION: ${{ needs.version.outputs.version }}
       REGISTRY: ghcr.io/${{ github.repository_owner }}
@@ -181,11 +191,18 @@ jobs:
             -t "$REGISTRY/$IMAGE:$VERSION" \
             -t "$REGISTRY/$IMAGE:latest" \
             "$REGISTRY/$IMAGE:${{ steps.hash.outputs.tag }}"
+      - uses: actions/setup-node@v5
+        if: steps.check.outputs.exists != 'true' && matrix.prepare
+        with:
+          node-version: 24
+      - name: Prepare build context
+        if: steps.check.outputs.exists != 'true' && matrix.prepare
+        run: ${{ matrix.prepare }}
       - name: Build and push
         if: steps.check.outputs.exists != 'true'
         uses: docker/build-push-action@v6
         with:
-          context: .
+          context: ${{ matrix.context || '.' }}
           file: ${{ matrix.file }}
           platforms: linux/amd64,linux/arm64
           push: true
