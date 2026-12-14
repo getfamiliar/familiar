@@ -364,11 +364,14 @@ export {
     type WebUiEnv,
 } from "./WebAuth.js";
 export {
+    DEFAULT_WEB_MENU_SECTION,
     firstMenuRoute,
     WEB_MENU_ICON_PATTERN,
+    WEB_MENU_SECTIONS,
     type WebMenuContribution,
     type WebMenuEntry,
     type WebMenuItem,
+    type WebMenuSection,
     type WebMenuSubItem,
 } from "./WebMenu.js";
 export {
@@ -376,8 +379,8 @@ export {
     type WebAssistantIdentity,
     type WebPageContext,
     type WebPageCrumb,
-    type WebPageHeader,
     type WebPageEntry,
+    type WebPageHeader,
     type WebPageModule,
     type WebPluginSocket,
     type WebPluginUi,

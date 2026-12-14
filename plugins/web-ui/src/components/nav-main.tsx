@@ -1,9 +1,10 @@
-import type { WebMenuEntry } from "@getfamiliar/shared";
+import type { WebMenuEntry, WebMenuSection } from "@getfamiliar/shared";
 import { ChevronRightIcon, CircleIcon } from "lucide-react";
 import { DynamicIcon, type IconName } from "lucide-react/dynamic";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
     SidebarGroup,
+    SidebarGroupLabel,
     SidebarMenu,
     SidebarMenuAction,
     SidebarMenuButton,
@@ -14,29 +15,38 @@ import {
 } from "@/components/ui/sidebar";
 import { isRouteActive } from "@/lib/menu";
 
+/** The items of one sidebar section, in menu order. */
+interface MenuSectionRun {
+    readonly section: WebMenuSection;
+    readonly items: readonly WebMenuEntry[];
+}
+
 /**
- * The plugin-contributed sidebar menu: direct links, and collapsible
- * groups whose sub-entries link to routes. A group with its own route
- * links there from its label and toggles from the chevron.
+ * The plugin-contributed sidebar menu, one headed group per non-empty
+ * section: direct links, and collapsible groups whose sub-entries link
+ * to routes. A group with its own route links there from its label and
+ * toggles from the chevron.
  *
- * @param props.items Sorted menu items from the core.
+ * @param props.items Menu items from the core, sorted section-first.
+ * @param props.assistantName The assistant's name for the "Talk to …"
+ *   heading, or null while loading.
  * @param props.pathname Current page path, for the active state.
  * @returns The menu, or nothing for an empty menu.
  */
 export function NavMain({
     items,
+    assistantName,
     pathname,
 }: {
     readonly items: readonly WebMenuEntry[];
+    readonly assistantName: string | null;
     readonly pathname: string;
 }) {
-    if (items.length === 0) {
-        return null;
-    }
-    return (
-        <SidebarGroup>
+    return groupBySection(items).map(({ section, items: sectionItems }) => (
+        <SidebarGroup key={section}>
+            <SidebarGroupLabel>{sectionHeading(section, assistantName)}</SidebarGroupLabel>
             <SidebarMenu>
-                {items.map((item) => (
+                {sectionItems.map((item) => (
                     <NavItem
                         key={`${item.pluginId}:${item.label}`}
                         item={item}
@@ -45,7 +55,44 @@ export function NavMain({
                 ))}
             </SidebarMenu>
         </SidebarGroup>
-    );
+    ));
+}
+
+/**
+ * Split the sorted menu into runs of consecutive items of one section.
+ *
+ * @param items Menu items, sorted section-first.
+ * @returns The non-empty sections in order.
+ */
+function groupBySection(items: readonly WebMenuEntry[]): MenuSectionRun[] {
+    const runs: { section: WebMenuSection; items: WebMenuEntry[] }[] = [];
+    for (const item of items) {
+        const last = runs.at(-1);
+        if (last?.section === item.section) {
+            last.items.push(item);
+        } else {
+            runs.push({ section: item.section, items: [item] });
+        }
+    }
+    return runs;
+}
+
+/**
+ * The heading of a sidebar section.
+ *
+ * @param section The section.
+ * @param assistantName The assistant's name, or null while loading.
+ * @returns The heading text.
+ */
+function sectionHeading(section: WebMenuSection, assistantName: string | null): string {
+    switch (section) {
+        case "talk":
+            return assistantName === null ? "Talk" : `Talk to ${assistantName}`;
+        case "tools":
+            return "Tools";
+        case "settings":
+            return "Settings";
+    }
 }
 
 /**

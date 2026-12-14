@@ -96,7 +96,14 @@ export default definePlugin({
         ],
         webMenu: () => ({
             weight: -100,
-            items: [{ icon: "message-circle", label: "Chat", route: "/plugins/web-chat" }],
+            items: [
+                {
+                    icon: "message-circle",
+                    label: "Chat",
+                    route: "/plugins/web-chat",
+                    section: "talk",
+                },
+            ],
         }),
         webPlugin: (ctx) => {
             const root = findPluginRoot();

@@ -13,7 +13,7 @@ import type { Shell } from "@/hooks/use-shell";
 
 /**
  * The app sidebar (collapses to icons): the assistant's name on top, the
- * plugins' menu in the middle, the signed-in user at the bottom.
+ * plugins' menu in the middle (one headed group per section), the signed-in user at the bottom.
  *
  * @param props.shell Shell data, or null while loading.
  * @param props.pathname Current page path.
@@ -33,7 +33,11 @@ export function AppSidebar({
                 <AppBrand assistant={shell?.assistant ?? null} />
             </SidebarHeader>
             <SidebarContent>
-                <NavMain items={shell?.menu ?? []} pathname={pathname} />
+                <NavMain
+                    items={shell?.menu ?? []}
+                    assistantName={shell?.assistant.name ?? null}
+                    pathname={pathname}
+                />
             </SidebarContent>
             <SidebarFooter>
                 {shell !== null && <NavUser user={shell.user} version={shell.version} />}

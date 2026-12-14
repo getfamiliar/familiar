@@ -62,7 +62,7 @@ function mounted(shell: ShellSource = shellWith([])): Hono<WebUiEnv> {
 describe("buildWebUiController", () => {
     it("answers /api/shell with the principal, the name, the version and the menu", async () => {
         const menu: WebMenuEntry[] = [
-            { pluginId: "mail", icon: "mail", label: "Mail", route: "/mail" },
+            { pluginId: "mail", section: "tools", icon: "mail", label: "Mail", route: "/mail" },
         ];
         const res = await mounted(shellWith(menu)).request("/api/shell");
         assert.deepEqual(await res.json(), {
@@ -82,11 +82,18 @@ describe("buildWebUiController", () => {
             shellWith([
                 {
                     pluginId: "mail",
+                    section: "tools",
                     icon: "mail",
                     label: "Mail",
                     children: [{ label: "Inbox", route: "/mail/inbox" }],
                 },
-                { pluginId: "chat", icon: "message-circle", label: "Chat", route: "/chat" },
+                {
+                    pluginId: "chat",
+                    section: "talk",
+                    icon: "message-circle",
+                    label: "Chat",
+                    route: "/chat",
+                },
             ]),
         );
         const redirect = await withMenu.request("/");

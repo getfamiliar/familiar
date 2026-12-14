@@ -67,15 +67,21 @@ export default definePlugin({
     host: {
         start,
         stop,
-        // The web UI's own pages; always last in the menu.
+        // The web UI's own pages; always last in their sections.
         webMenu: () => ({
             weight: 1000,
             items: [
-                { icon: "shield-check", label: "Approvals", route: APPROVALS_ROUTE },
                 {
-                    icon: "settings",
-                    label: "Settings",
-                    children: [{ label: "Avatar", route: SETTINGS_AVATAR_ROUTE }],
+                    icon: "shield-check",
+                    label: "Approvals",
+                    route: APPROVALS_ROUTE,
+                    section: "tools",
+                },
+                {
+                    icon: "smile",
+                    label: "Avatar",
+                    route: SETTINGS_AVATAR_ROUTE,
+                    section: "settings",
                 },
             ],
         }),

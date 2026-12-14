@@ -129,7 +129,14 @@ export default definePlugin({
         ],
         webMenu: () => ({
             weight: -90,
-            items: [{ icon: "phone", label: "Voice", route: `/plugins/${GPT_VOICE_PLUGIN_ID}` }],
+            items: [
+                {
+                    icon: "phone",
+                    label: "Voice",
+                    route: `/plugins/${GPT_VOICE_PLUGIN_ID}`,
+                    section: "talk",
+                },
+            ],
         }),
         webPlugin: (ctx) => {
             const root = findPluginRoot();

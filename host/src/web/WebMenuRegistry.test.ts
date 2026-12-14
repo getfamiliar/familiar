@@ -27,6 +27,35 @@ describe("WebMenuRegistry", () => {
         assert.equal(registry.list()[0]?.label, "Chat");
     });
 
+    it("groups by section first, defaulting to tools, and splits a plugin over sections", () => {
+        const registry = new WebMenuRegistry();
+        registry.set("web-ui", {
+            weight: 1000,
+            items: [
+                { icon: "shield-check", label: "Approvals", route: "/approvals", section: "tools" },
+                { icon: "smile", label: "Avatar", route: "/settings/avatar", section: "settings" },
+            ],
+        });
+        registry.set("voice", {
+            weight: -90,
+            items: [{ icon: "phone", label: "Voice", route: "/voice", section: "talk" }],
+        });
+        registry.set("browser", {
+            weight: -70,
+            items: [{ icon: "globe", label: "Browser", route: "/browser" }],
+        });
+        registry.set("chat", {
+            weight: -100,
+            items: [{ icon: "message-circle", label: "Chat", route: "/chat", section: "talk" }],
+        });
+        const entries = registry.list();
+        assert.deepEqual(
+            entries.map((entry) => `${entry.section}:${entry.label}`),
+            ["talk:Chat", "talk:Voice", "tools:Browser", "tools:Approvals", "settings:Avatar"],
+        );
+        assert.equal(firstMenuRoute(entries), "/chat");
+    });
+
     it("rejects malformed items and keeps the previous state", () => {
         const registry = new WebMenuRegistry();
         const cases: [unknown, RegExp][] = [
@@ -35,6 +64,10 @@ describe("WebMenuRegistry", () => {
             [{ icon: "mail", label: "x", route: "https://evil" }, /must be a path starting with/],
             [{ icon: "mail", label: "x", route: "//evil" }, /must be a path starting with/],
             [{ icon: "mail", label: "x" }, /needs a route or children/],
+            [
+                { icon: "mail", label: "x", route: "/x", section: "misc" },
+                /section "misc" is not one of/,
+            ],
             [{ icon: "mail", label: "x", children: [{ label: "", route: "/a" }] }, /empty label/],
         ];
         for (const [item, pattern] of cases) {

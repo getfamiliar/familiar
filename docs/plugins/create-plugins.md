@@ -203,6 +203,7 @@ webMenu: () => ({
     items: [
         { icon: "calendar-days", label: "Calendar", route: "/plugins/my-plugin/calendar" },
         {
+            section: "settings", // sidebar section: "talk", "tools" (default) or "settings"
             icon: "mail",
             label: "Mail",
             route: "/plugins/my-plugin", // optional for a group: the label then links here
@@ -216,6 +217,8 @@ webMenu: () => ({
 ```
 
 - An item is a direct link (`route`, no `children`) or a collapsible group (`children`, optionally with its own `route`). A plugin may return as many items as it wants; they keep their order.
+- `section` puts the item under one of the sidebar's headings, shown in this order: `talk` ("Talk to <assistant name>": ways to talk to the assistant, e.g. chat and voice), `tools` (everything else the user works with; the default) and `settings` (configuration pages). Empty sections are not shown. One plugin may spread its items over several sections.
+- The menu is sorted by section, then by plugin weight, then by plugin id.
 - `icon` is a [lucide](https://lucide.dev/icons) icon id in kebab-case. Routes are paths inside the web UI, starting with `/`.
 - The core validates the items. A malformed item disables the plugin in phase `webMenu`, with a message naming the item.
 - The web UI opens the first route of the sorted menu instead of its start page. With no items it stays on the start page.

@@ -1,5 +1,7 @@
 import {
+    DEFAULT_WEB_MENU_SECTION,
     WEB_MENU_ICON_PATTERN,
+    WEB_MENU_SECTIONS,
     type WebMenuContribution,
     type WebMenuEntry,
     type WebMenuItem,
@@ -48,15 +50,29 @@ export class WebMenuRegistry {
     }
 
     /**
-     * All items, sorted by plugin weight (ascending), then plugin id; each
-     * plugin's items keep their order.
+     * All items, sorted by section (in {@link WEB_MENU_SECTIONS} order),
+     * then plugin weight (ascending), then plugin id; each plugin's items
+     * keep their order within a section. Per item, since one plugin may
+     * contribute to several sections.
      *
-     * @returns The flat list, each item tagged with its plugin id.
+     * @returns The flat list, each item tagged with its plugin id and section.
      */
     list(): readonly WebMenuEntry[] {
-        return [...this.contributions.entries()]
+        const byPlugin = [...this.contributions.entries()]
             .sort(([idA, a], [idB, b]) => a.weight - b.weight || idA.localeCompare(idB))
-            .flatMap(([pluginId, { items }]) => items.map((item) => ({ ...item, pluginId })));
+            .flatMap(([pluginId, { items }]) =>
+                items.map(
+                    (item): WebMenuEntry => ({
+                        ...item,
+                        pluginId,
+                        section: item.section ?? DEFAULT_WEB_MENU_SECTION,
+                    }),
+                ),
+            );
+        // Array.prototype.sort is stable, so the plugin order survives inside a section.
+        return byPlugin.sort(
+            (a, b) => WEB_MENU_SECTIONS.indexOf(a.section) - WEB_MENU_SECTIONS.indexOf(b.section),
+        );
     }
 }
 
@@ -66,8 +82,8 @@ export class WebMenuRegistry {
  * @param pluginId Contributing plugin (for the message).
  * @param index Item position (for the message).
  * @param item The item.
- * @throws {Error} When the icon id, a label or a route is invalid, or the
- *   item has neither a route nor children.
+ * @throws {Error} When the icon id, a label, a route or the section is
+ *   invalid, or the item has neither a route nor children.
  */
 function validateItem(pluginId: string, index: number, item: WebMenuItem): void {
     const where = `plugin "${pluginId}" webMenu item ${index} ("${item.label}")`;
@@ -77,6 +93,11 @@ function validateItem(pluginId: string, index: number, item: WebMenuItem): void 
     if (typeof item.icon !== "string" || !WEB_MENU_ICON_PATTERN.test(item.icon)) {
         throw new Error(
             `${where}: icon "${String(item.icon)}" is not a lucide icon id (kebab-case, e.g. "calendar-days")`,
+        );
+    }
+    if (item.section !== undefined && !WEB_MENU_SECTIONS.includes(item.section)) {
+        throw new Error(
+            `${where}: section "${String(item.section)}" is not one of ${WEB_MENU_SECTIONS.map((section) => `"${section}"`).join(", ")}`,
         );
     }
     if (item.route !== undefined) {
