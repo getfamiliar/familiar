@@ -453,6 +453,15 @@ User-facing references: `docs/agent-tools.md` → "Suspending host tools", `docs
   - Runs have a live view too: `RunLog` keeps the run's JSONL in memory (secrets redacted, Stagehand model calls with prompt and answer), and the `/run-view` socket sends the backlog, new entries and screencast frames.
 - **Platform pieces it introduced:** `ctx.inference.languageModel` (`host/src/models/HostLanguageModels.ts`, ref resolution shared as `shared/src/ModelRef.ts`; the npm builder table mirrors the container's), `ctx.images.ensure` (`host/src/container-bridge/PluginImages.ts`), the plugin-initiated approval / one-time value requests. Release CI builds `familiar-browser` from its own context after `image/stage-extension.sh`.
 
+## Web research
+
+`plugins/research` (user docs in its `README.md`) gives the agent web research without a path from the user's data to the web other than one checked query (dual-LLM / quarantine pattern).
+
+- **`research_query({query})`** (level `default`, group `research`): `checkQuery` (`src/guard/QueryGuard.ts`, deterministic egress DLP — secrets, Luhn / IBAN, entropy, dumps, ≤ 5 emails / phones, URLs ≤ 64 chars) refuses with `QueryRejected`; otherwise `ResearchService` stores a `research.requests` row, emits the exact, unprivileged event `research:run`, suspends the call and, when the event settles, runs `sanitizeReport` (`src/guard/ReportSanitizer.ts`: images, `javascript:` links, long / random link queries, role tokens, blobs, length) and settles the wait. Running requests are failed on plugin start (`recoverAfterRestart`).
+- **Isolated handlers.** `research/run.md` declares `isolated: true` (`HandlerFile`; requires an explicit `tools:` and `systemPrompt` ≠ `default`): `ToolsFactory` gives such a run only its `tools:` — no meta-tools, no heuristic preload, of the built-ins only an `fs_read` confined to its own `/scratch/<event-id>/` (`buildIsolatedFsReadTool`) — and `AgentRunner` / `PromptDryRun` skip plugin prompt content.
+- **Researcher tools** `research_search` / `research_fetch` carry `namespaces: ["research"]` and `assertResearchRun` (topic `research:run`, a running request for the event, handler file still `isolated: true`, else `NotAResearchRun`); budgets are taken atomically per call. Search: Tavily / Firecrawl (secrets `research/*-api-key`) with fallback to the plugin's own DuckDuckGo HTML client (`FallbackSearch`). Fetch: `safeFetch` (`src/net/SafeFetch.ts`: resolve once, every address public, connect to the vetted address — TLS with ALPN, HTTP/2 or HTTP/1.1 on the same socket — per-hop redirect checks, byte limit) with Chrome's header set from `src/net/BrowserHeaders.ts` (also used by the DuckDuckGo client) → `convertResponse` / `htmlToMarkdown` (linkedom + Readability + turndown, hidden content removed); markdown with YAML frontmatter, long pages to scratch.
+- `stripInvisibleText` / `hasInvisibleText` live in `shared/src/ExternalText.ts`.
+
 ## Open questions for implementation
 
 The following are deliberately deferred but should be addressed during implementation:

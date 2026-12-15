@@ -23,6 +23,7 @@
         "tsx": "^4.20.4"
     },
     "dependencies": {
+        "@getfamiliar/plugin-research": "^0.0.1",
         "@getfamiliar/plugin-spotify": "^0.0.1"
     }
 }

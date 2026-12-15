@@ -196,7 +196,7 @@ export function PromptForm({
                     ref={textareaRef}
                     autoFocus
                     placeholder="Send a message… (type / for handlers)"
-                    className="max-h-48 p-3.5"
+                    className="max-h-48 p-3.5 text-base md:text-base"
                     value={input}
                     onChange={(event) => updateInput(event.target.value)}
                     onKeyDown={onKeyDown}

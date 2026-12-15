@@ -502,6 +502,23 @@ inference:
 #   timeoutSeconds: 30            # per CLI call
 #   defaultDevice: Living Room    # used when nothing is active and no device is named
 
+# Research plugin (optional; add @getfamiliar/plugin-research to
+# core.plugins). research_query runs a web research question in a
+# quarantined run that sees only the checked query. All keys are optional;
+# see plugins/research/README.md.
+# research:
+#   search:
+#     engine: duckduckgo    # tavily | firecrawl | duckduckgo (fallback when a key is missing or the provider fails)
+#     # keys: `familiar secrets set research/tavily-api-key` / `research/firecrawl-api-key`
+#   maxPageViews: 6         # pages per research run
+#   maxSearches: 4          # searches per research run
+#   maxQueryChars: 400      # longest accepted query
+#   maxReportChars: 12000   # report is cut to this length
+#   maxFetchBytes: 5242880  # largest page body read
+#   fetchTimeoutMs: 20000
+#   timeoutMinutes: 10      # how long research_query waits for the report
+#   inlineFetchChars: 12000 # longer pages go to a scratch file the researcher reads with fs_read
+
 # Tailscale plugin (optional; add @getfamiliar/plugin-tailscale to
 # core.plugins). Publishes the web UI — and nothing else of this
 # machine — in your tailnet via a dedicated userspace node, HTTPS only.

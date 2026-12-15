@@ -379,12 +379,12 @@ function ChatMessage({
     if (message.role === "user") {
         const text = files.length > 0 ? stripAttachmentNote(message.text) : message.text;
         return (
-            <Message align="end">
+            <Message align="end" className="text-base">
                 <MessageContent>
                     <StoredFiles files={files} align="end" />
                     {text.trim() !== "" && (
                         <Bubble align="end" variant="muted">
-                            <BubbleContent className="whitespace-pre-wrap">{text}</BubbleContent>
+                            <BubbleContent className="text-base whitespace-pre-wrap">{text}</BubbleContent>
                         </Bubble>
                     )}
                     <MessageFooter className="px-0">{formatTime(message.createdAt)}</MessageFooter>
@@ -393,7 +393,7 @@ function ChatMessage({
         );
     }
     return (
-        <Message align="start">
+        <Message align="start" className="text-base">
             <MessageContent>
                 <Markdown text={message.text} />
                 <StoredFiles files={files} align="start" />

@@ -1,22 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import {
-    markdownToPlainText,
-    sanitizeExternalText,
-    stripInvisibleText,
-} from "./ExternalTextSanitizer.js";
-
-describe("stripInvisibleText", () => {
-    it("removes zero-width, bidi, BOM and tag characters", () => {
-        const tagged = `run${String.fromCodePoint(0xe0041, 0xe0042)}`;
-        assert.equal(stripInvisibleText("a​b‮c﻿d⁦e"), "abcde");
-        assert.equal(stripInvisibleText(tagged), "run");
-    });
-
-    it("keeps tabs and newlines, normalizes CRLF", () => {
-        assert.equal(stripInvisibleText("a\tb\r\nc\u0007"), "a\tb\nc");
-    });
-});
+import { markdownToPlainText, sanitizeExternalText } from "./ExternalTextSanitizer.js";
 
 describe("sanitizeExternalText", () => {
     it("drops HTML comments, also unterminated ones", () => {
