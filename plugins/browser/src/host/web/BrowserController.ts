@@ -8,18 +8,18 @@ import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
 import type { RecordingService } from "../record/RecordingService.js";
 import { RecordingRequestError } from "../record/RecordingService.js";
-import { accessGateOf, attentionOf } from "../run/Attention.js";
+import { accessGateLine, attentionOf } from "../run/Attention.js";
+import type { BrowserPool } from "../run/BrowserPool.js";
 import type { BrowserRunService } from "../run/BrowserRunService.js";
 import type { RunRow, RunStore } from "../run/RunStore.js";
 import {
+    AUTOMATION_ID_PATTERN,
     type Automation,
-    allSteps,
     isValidDomainPattern,
-    mapChildSteps,
-    type Step,
 } from "../store/Automation.js";
 import { ImportInvalidError, parseExport, toExport } from "../store/AutomationExport.js";
 import {
+    AutomationExistsError,
     AutomationInvalidError,
     AutomationNotFoundError,
     type AutomationStore,
@@ -46,6 +46,8 @@ export interface BrowserWebDeps {
     readonly runs: RunStore;
     readonly service: BrowserRunService;
     readonly recordings: RecordingService;
+    /** Which automations have a browser open (their profile is in use). */
+    readonly pool: BrowserPool;
 }
 
 /** Serves the built page module. */
@@ -83,12 +85,11 @@ function toRunDto(run: RunRow, hasScreenshot = false): RunDto {
         createdAt: run.createdAt.toISOString(),
         finishedAt: run.finishedAt?.toISOString() ?? null,
         ...(result?.summary ? { summary: result.summary } : {}),
-        ...(result?.data ? { data: result.data } : {}),
         ...(result?.files
             ? { files: result.files.map((f) => ({ name: f.name, bytes: f.bytes })) }
             : {}),
-        ...(result?.check ? { check: result.check } : {}),
-        ...(result?.failedStep ? { failedStep: result.failedStep } : {}),
+        ...(result?.healed ? { healedElements: result.healed } : {}),
+        ...(result?.failure ? { failure: result.failure } : {}),
         hasFailureScreenshot: hasScreenshot,
     };
 }
@@ -124,10 +125,10 @@ export function buildBrowserController(
                 version: a.version,
                 updatedAt: a.updatedAt,
                 changeReason: a.changeReason,
-                stepCount: allSteps(a.steps).length,
+                lineCount: a.script.split("\n").length,
                 ...(last ? { lastRun: toRunDto(last) } : {}),
                 ...(attention ? { attention } : {}),
-                hasAccessGate: accessGateOf(a) !== undefined,
+                hasAccessGate: accessGateLine(a) !== undefined,
             };
         });
         const recordings = deps()
@@ -171,7 +172,7 @@ export function buildBrowserController(
                       }
                     : {}),
                 ...(attention ? { attention } : {}),
-                hasAccessGate: accessGateOf(automation) !== undefined,
+                hasAccessGate: accessGateLine(automation) !== undefined,
             });
         } catch (error) {
             return notFoundOr(c, error);
@@ -245,16 +246,6 @@ export function buildBrowserController(
         }
         try {
             const current = await store.get(c.req.param("id"));
-            const flag = (steps: readonly Step[]): Step[] =>
-                steps.map((step) => {
-                    const flags = body.stepFlags?.[step.id];
-                    return mapChildSteps(
-                        flags
-                            ? { ...step, approval: flags.approval, optional: flags.optional }
-                            : step,
-                        flag,
-                    );
-                });
             const {
                 version: _v,
                 createdAt: _c,
@@ -268,7 +259,6 @@ export function buildBrowserController(
                     description: body.description,
                     domains: [...body.domains],
                     requiresPrivileged: body.requiresPrivileged === true,
-                    steps: flag(current.steps),
                 },
                 "edited",
                 body.expectedVersion,
@@ -290,6 +280,56 @@ export function buildBrowserController(
             const { version: _v, createdAt: _c, updatedAt: _u, changeReason: _r, ...draft } = old;
             return c.json(await store.update(draft, "edited", current.version));
         } catch (error) {
+            return notFoundOr(c, error);
+        }
+    });
+
+    app.post("/api/automations/:id/copy", async (c) => {
+        const { store, ctx, pool } = deps();
+        const body = (await c.req.json().catch(() => null)) as { id?: unknown } | null;
+        const newId = typeof body?.id === "string" ? body.id.trim() : "";
+        if (!AUTOMATION_ID_PATTERN.test(newId)) {
+            return c.json({ error: "The new id may only contain a-z, 0-9, - and _." }, 400);
+        }
+        try {
+            const source = await store.get(c.req.param("id"));
+            if (pool.isBusy(source.id)) {
+                return c.json(
+                    {
+                        error: `A browser of "${source.id}" is open (a run or a recording); copy it once that has ended, so the copy gets a consistent browser profile.`,
+                    },
+                    409,
+                );
+            }
+            const copy = await store.copy(source.id, newId);
+            const copied: string[] = [];
+            try {
+                for (const [index, secret] of source.secrets.entries()) {
+                    const target = copy.secrets[index];
+                    const value = await ctx.secrets.get(secret.secret).catch(() => undefined);
+                    if (target === undefined || value === undefined) {
+                        continue; // never entered for the source: the copy lacks it too
+                    }
+                    await ctx.secrets.set(target.secret, value.reveal(), {
+                        label: `${copy.id}: ${target.description ?? target.variable}`,
+                    });
+                    copied.push(target.secret);
+                }
+            } catch (error) {
+                for (const name of copied) {
+                    await ctx.secrets.delete(name).catch(() => undefined);
+                }
+                await store.delete(copy.id);
+                throw error;
+            }
+            ctx.logger.info(
+                `browser: copied automation ${source.id} to ${copy.id} (browser profile and ${copied.length} secrets)`,
+            );
+            return c.json({ id: copy.id, secrets: copied.length });
+        } catch (error) {
+            if (error instanceof AutomationExistsError) {
+                return c.json({ error: `An automation "${newId}" exists already.` }, 409);
+            }
             return notFoundOr(c, error);
         }
     });

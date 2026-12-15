@@ -107,7 +107,7 @@ export function RunView({
             : []),
         { label: run ? `Run of ${formatTime(run.createdAt)}` : "Run" },
     ];
-    const current = currentStep(entries);
+    const current = currentCall(entries);
 
     return (
         <>
@@ -153,7 +153,7 @@ export function RunView({
                                 )}
                                 <p>
                                     {current
-                                        ? `Step ${current.stepId}: ${current.intent}`
+                                        ? `Line ${current.line}: ${current.call}`
                                         : run.status === "queued"
                                           ? "Queued — waiting for the browser."
                                           : "Preparing…"}
@@ -193,23 +193,25 @@ export function RunView({
 }
 
 /**
- * The step the run works on: the last started step that has not ended.
+ * The script call the run works on: the last started call that has not ended.
  *
  * @param entries Log entries.
- * @returns Step id and intent, or undefined.
+ * @returns Line and call, or undefined.
  */
-function currentStep(
-    entries: readonly RunLogEntry[],
-): { stepId: string; intent: string } | undefined {
+function currentCall(entries: readonly RunLogEntry[]): { line: number; call: string } | undefined {
     for (let index = entries.length - 1; index >= 0; index--) {
         const entry = entries[index];
         if (entry?.type !== "event") {
             continue;
         }
-        if (entry.event === "step-start") {
-            return { stepId: String(entry.stepId), intent: String(entry.intent) };
+        if (entry.event === "call") {
+            return { line: Number(entry.line), call: String(entry.call) };
         }
-        if (entry.event === "step-done" || entry.event === "step-failed") {
+        if (
+            entry.event === "call-done" ||
+            entry.event === "call-failed" ||
+            entry.event === "skipped"
+        ) {
             return undefined;
         }
     }
@@ -333,13 +335,13 @@ function describeEntry(entry: RunLogEntry): EntryView {
             };
         case "healed-version":
             return {
-                text: `Saved the healed steps as version ${field("version")}`,
+                text: `Saved the elements found anew as version ${field("version")}`,
                 tone: "good",
                 details: [],
             };
         case "heal-not-saved":
             return {
-                text: `Healed steps not saved: ${field("reason")}`,
+                text: `Elements found anew not saved: ${field("reason")}`,
                 tone: "bad",
                 details: [],
             };
@@ -385,104 +387,92 @@ function describeModelCall(entry: RunLogEntry): EntryView {
 }
 
 /**
- * A runner event (step started / done / skipped / failed, heal, consent,
- * branch path taken, intervention).
+ * A script event (call started / done / failed / skipped, the element
+ * taken, heal, consent, intervention, dialog, warning), with its line.
  *
  * @param entry `event` entry.
  * @returns View.
  */
 function describeRunnerEvent(entry: RunLogEntry): EntryView {
-    const step = String(entry.stepId ?? "");
+    const at = `L${String(entry.line ?? "?")}`;
     switch (entry.event) {
-        case "step-start":
-            return { text: `▶ ${step} ${String(entry.intent)}`, details: [] };
-        case "step-done":
+        case "call":
+            return { text: `▶ ${at} ${String(entry.call)}`, details: [] };
+        case "call-done":
             return {
-                text: `✓ ${step} done in ${String(entry.ms)} ms${entry.healed ? " (healed)" : ""}`,
+                text: `✓ ${at} ${String(entry.call)} in ${String(entry.ms)} ms${entry.result ? `: ${String(entry.result)}` : ""}${entry.url ? ` → ${String(entry.url)}` : ""}`,
                 tone: "good",
                 details: [],
             };
-        case "step-skipped":
+        case "call-failed":
             return {
-                text: `↷ ${step} skipped: ${String(entry.reason)}`,
+                text: `✗ ${at} ${String(entry.call)} failed: ${String(entry.reason)}`,
+                tone: "bad",
+                details: [],
+            };
+        case "skipped":
+            return {
+                text: `↷ ${at} ${String(entry.call)} skipped: ${String(entry.reason)}`,
                 tone: "muted",
                 details: [],
             };
-        case "step-failed":
-            return { text: `✗ ${step} failed: ${String(entry.reason)}`, tone: "bad", details: [] };
+        case "element":
+            return {
+                text: `${at} “${String(entry.target)}” ${entry.via === "cache" ? "from the stored element" : "found by search"}: ${String(entry.chose)}`,
+                tone: "muted",
+                details: [],
+            };
         case "heal":
             return {
-                text: `Heal ${step} (${String(entry.stage)}): ${entry.ok ? "worked" : "did not work"} — ${String(entry.detail)}`,
+                text: `Heal ${at} “${String(entry.target)}” (${String(entry.stage)}): ${entry.ok ? "worked" : "did not work"} — ${String(entry.detail)}`,
                 tone: entry.ok ? "good" : "bad",
-                details: [],
-            };
-        case "loop-item":
-            return {
-                text: `↻ ${step} entry ${String(entry.index)}: ${String(entry.item)}`,
-                details: [],
-            };
-        case "loop-refresh":
-            return {
-                text: `↻ ${step} read the list again: ${String(entry.remaining)} entries left`,
-                tone: "muted",
-                details: [],
-            };
-        case "find":
-            return {
-                text: `${step} ${Number(entry.attempt) > 1 ? "searched again and " : ""}chose ${entry.via === "row" ? "in the entry's row" : `by search (${String(entry.candidates ?? 0)} candidate(s))`}: ${String(entry.chose)}${entry.rowProblem ? ` — row not used: ${String(entry.rowProblem)}` : ""}`,
-                ...(entry.chose === "nothing"
-                    ? { tone: "bad" as const }
-                    : { tone: "muted" as const }),
                 details: [],
             };
         case "selector-fallback":
             return {
-                text: `${step} short selector ${String(entry.css)} not unique — used the recorded XPath`,
+                text: `${at} short selector ${String(entry.css)} not unique — used the stored XPath`,
                 tone: "muted",
-                details: [],
-            };
-        case "branch":
-            return {
-                text: `⑂ ${step}: path ${String(entry.pathId)} (${String(entry.condition)})`,
                 details: [],
             };
         case "intervention":
             return {
                 text:
                     entry.status === "asked"
-                        ? `✋ ${step} waiting for you: ${String(entry.notice)}`
+                        ? `✋ ${at} waiting for you: ${String(entry.notice)}`
                         : entry.status === "done"
-                          ? `✋ ${step} done by you`
-                          : `✋ ${step} not needed this time`,
+                          ? `✋ ${at} done by you`
+                          : `✋ ${at} not needed this time`,
                 ...(entry.status === "asked" ? {} : { tone: "muted" as const }),
+                details: [],
+            };
+        case "pick":
+            return {
+                text: `${at} chose ${String(entry.chosen)} of ${String(entry.of)} entries: ${String(entry.reason)}`,
+                tone: "muted",
                 details: [],
             };
         case "extract-retry":
             return {
-                text: `${step} read an empty list, read it again after a second: ${entry.isEmpty ? "still empty" : "found entries"}`,
+                text: `${at} read an empty list, read it again after a second: ${entry.isEmpty ? "still empty" : "found entries"}`,
                 tone: "muted",
-                details: [],
-            };
-        case "repeat":
-            return {
-                text: `↻ ${step} ${entry.reached ? "reached its target" : "did not reach its target"} after ${String(entry.rounds)} repeat(s)`,
-                ...(entry.reached ? { tone: "muted" as const } : { tone: "bad" as const }),
                 details: [],
             };
         case "dialog":
             return {
                 text: entry.isExpected
-                    ? `💬 ${step} answered the dialog “${String(entry.message)}” with ${entry.accepted ? "OK" : "Cancel"}`
-                    : `💬 ${step} cancelled an unexpected dialog “${String(entry.message)}”`,
+                    ? `💬 ${at} answered the dialog “${String(entry.message)}” with ${entry.accepted ? "OK" : "Cancel"}`
+                    : `💬 ${at} cancelled an unexpected dialog “${String(entry.message)}”`,
                 ...(entry.isExpected ? { tone: "muted" as const } : { tone: "bad" as const }),
                 details: [],
             };
         case "consent":
             return {
-                text: `Consent ${step}: ${entry.dismissed ? "dismissed" : "not dismissed"} — ${String(entry.detail)}`,
+                text: `Consent ${at}: ${entry.dismissed ? "dismissed" : "not dismissed"} — ${String(entry.detail)}`,
                 tone: "muted",
                 details: [],
             };
+        case "warning":
+            return { text: `⚠ ${at} ${String(entry.message)}`, tone: "bad", details: [] };
         default:
             return { text: JSON.stringify(entry), tone: "muted", details: [] };
     }

@@ -1,5 +1,4 @@
 import { createHmac } from "node:crypto";
-import type { ExpectedOutcome, WaitCondition } from "../store/Automation.js";
 
 /** Variables Stagehand substitutes locally into `%name%` arguments. */
 export type RunVariables = Record<string, { value: string; description?: string }>;
@@ -164,58 +163,4 @@ export function withVisibleValues(
             : [`%${name}% = "${value.replace(/\s+/g, " ").slice(0, 200)}"`];
     });
     return values.length === 0 ? instruction : `${instruction} (where ${values.join(", ")})`;
-}
-
-/** A `%name%` placeholder. */
-const PLACEHOLDER_PATTERN = /%[A-Za-z][A-Za-z0-9_]*%/;
-
-/** Page checks that may name `%variables%` (expectations, conditions, targets). */
-type CheckWithValues = ExpectedOutcome & WaitCondition;
-
-/**
- * A check or condition with the run's values inserted: as text in
- * `visibleText` / `absentText` / `dialogText`, regex-escaped in
- * `urlMatches`. Other fields stay as they are. Pass only non-secret
- * variables: a secret value must never become a check.
- *
- * @param check The stored check (may name `%variables%`); undefined stays undefined.
- * @param variables Values to insert (never secrets).
- * @returns The check to evaluate.
- * @throws {Error} When the check names a variable without a value.
- */
-export function conditionWithValues<T extends CheckWithValues>(
-    check: T | undefined,
-    variables: RunVariables,
-): T | undefined {
-    if (check === undefined) {
-        return undefined;
-    }
-    const escaped: RunVariables = Object.fromEntries(
-        Object.entries(variables).map(([name, entry]) => [
-            name,
-            { ...entry, value: entry.value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") },
-        ]),
-    );
-    const result: CheckWithValues = {
-        ...check,
-        ...(check.urlMatches === undefined
-            ? {}
-            : { urlMatches: substituteVariables(check.urlMatches, escaped) }),
-        ...(check.visibleText === undefined
-            ? {}
-            : { visibleText: substituteVariables(check.visibleText, variables) }),
-        ...(check.absentText === undefined
-            ? {}
-            : { absentText: substituteVariables(check.absentText, variables) }),
-        ...(check.dialogText === undefined
-            ? {}
-            : { dialogText: substituteVariables(check.dialogText, variables) }),
-    };
-    const unknown = [result.urlMatches, result.visibleText, result.absentText, result.dialogText]
-        .map((field) => (field === undefined ? undefined : PLACEHOLDER_PATTERN.exec(field)?.[0]))
-        .find(Boolean);
-    if (unknown !== undefined) {
-        throw new Error(`the check names ${unknown}, which has no value in this run`);
-    }
-    return result as T;
 }

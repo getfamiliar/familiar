@@ -95,7 +95,7 @@ describe("direct control of a recording", () => {
         assert.deepEqual(inputs, [KEY_A]);
     });
 
-    it("records a goto to the page the user ended on, with the change as expectation", async () => {
+    it("suggests opening the page the user ended on as gate, with the change as check", async () => {
         const page = { url: "https://portal.example/", text: "Sign in\nPassword" };
         const { recording } = readyRecording(page);
         open.push(recording);
@@ -106,17 +106,15 @@ describe("direct control of a recording", () => {
         const state = recording.state();
         assert.equal(state.directControl.available, false);
         assert.equal(state.directControl.active, false);
-        assert.equal(state.steps.length, 1);
-        const [step] = state.steps;
-        assert.equal(step?.type, "goto");
-        assert.equal(
-            step?.type === "goto" ? step.url : "",
-            "https://portal.example/account/overview",
+        assert.equal(state.script, "", "nothing is written into the script");
+        const note = String((recording as unknown as { pilotNote?: string }).pilotNote);
+        assert.match(
+            note,
+            /open\("https:\/\/portal\.example\/account\/overview", \{ expect: \{ url: "\/account\/overview" \}, gate: true \}\);/,
         );
-        assert.ok(step?.expected, "the goto carries the expectation derived from the change");
     });
 
-    it("records nothing when the user stops on the start page", async () => {
+    it("suggests nothing to open when the user stops on the start page", async () => {
         const { recording } = readyRecording({
             url: "https://portal.example/",
             text: "Sign in",
@@ -124,8 +122,11 @@ describe("direct control of a recording", () => {
         open.push(recording);
         await recording.startDirectControl();
         await recording.stopDirectControl();
-        assert.equal(recording.state().steps.length, 0);
+        assert.equal(recording.state().script, "");
         assert.equal(recording.state().directControl.available, false);
+        const note = String((recording as unknown as { pilotNote?: string }).pilotNote);
+        assert.match(note, /gate: true/);
+        assert.doesNotMatch(note, /open\(/);
     });
 
     it("is gone after the first instruction and ignores a late start", async () => {

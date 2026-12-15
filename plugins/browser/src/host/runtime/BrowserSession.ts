@@ -29,12 +29,6 @@ export const EGRESS_NODE_IMAGE =
     "node:24-slim@sha256:242549cd46785b480c832479a730f4f2a20865d61ea2e404fdb2a5c3d3b73ecf";
 
 /**
- * Hosts the browser itself needs regardless of the automation: the
- * Consent-O-Matic rule lists. Named explicitly (no pattern).
- */
-export const INFRASTRUCTURE_HOSTS: readonly string[] = ["raw.githubusercontent.com"];
-
-/**
  * Hosts Chromium still contacts on its own despite policy and flags
  * (spike E6). Blocked in runs (not allowlisted); left out of the
  * recorded domain list.
@@ -201,7 +195,7 @@ export class BrowserSession {
         // enough — before the first navigation, which needs an instance.
         if (this.options.enforceDomainPolicy && !this.domainPolicyApplied) {
             await this.handle.context.setDomainPolicy({
-                allowedDomains: [...this.options.allowedHosts, ...INFRASTRUCTURE_HOSTS],
+                allowedDomains: [...this.options.allowedHosts],
             });
             this.domainPolicyApplied = true;
         }
@@ -311,9 +305,7 @@ function sleep(ms: number): Promise<void> {
  */
 async function startEgressProxy(name: string, options: BrowserSessionOptions): Promise<void> {
     await removeContainer(name);
-    const allowed = options.allowedHosts.includes("*")
-        ? ["*"]
-        : [...options.allowedHosts, ...INFRASTRUCTURE_HOSTS];
+    const allowed = options.allowedHosts.includes("*") ? ["*"] : [...options.allowedHosts];
     await dockerExec([
         "run",
         "-d",
@@ -413,7 +405,7 @@ async function startBrowserContainer(
 }
 
 /**
- * Close extension pages (Consent-O-Matic opens its options on first start).
+ * Close extension pages an extension may open on its first start.
  *
  * @param cdp Browser client.
  */

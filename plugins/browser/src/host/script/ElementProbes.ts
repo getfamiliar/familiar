@@ -1,66 +1,5 @@
 import type { BrowserDriver } from "../run/Driver.js";
 import { crossesFrame, pageProgram } from "../run/SelectorGenerator.js";
-import { type RunVariables, referencedVariables } from "../run/Variables.js";
-
-/**
- * Why an `act` instruction cannot be recorded as act: it names a
- * `%variable%` that does not end up in the action's arguments. Then the
- * variable could only pick *which* element to act on — and act replays
- * the one element it recorded, whatever the value. That is a find.
- * Variables typed or chosen as arguments ("type %date% into the date
- * field") are fine.
- *
- * @param instruction The act instruction.
- * @param observedArguments Arguments of the action Stagehand chose.
- * @param variables Non-secret variables in scope (name → value).
- * @returns The refusal, or undefined when act fits.
- */
-export function actVariableProblem(
-    instruction: string,
-    observedArguments: readonly string[],
-    variables: RunVariables,
-): string | undefined {
-    const selecting = referencedVariables(instruction).filter((name) => {
-        const value = variables[name]?.value;
-        if (value === undefined) {
-            return false;
-        }
-        return !observedArguments.some(
-            (argument) => argument.includes(`%${name}%`) || (value !== "" && argument === value),
-        );
-    });
-    if (selecting.length === 0) {
-        return undefined;
-    }
-    const names = selecting.map((name) => `%${name}%`).join(", ");
-    return `Not done: the instruction names ${names}, but not as text to type or an option to choose — so the value would pick which element to act on, and act always replays the one element it recorded (next run: the same element, whatever the value). Use find with query = what tells the element apart, naming ${names}, and method = what to do with it. If the element is the same in every run, leave ${names} out of the instruction.`;
-}
-
-/**
- * A hint when a find query spells out a value a variable holds ("16:30"
- * instead of %start_time%): every run would then search for that value.
- *
- * @param query The find query.
- * @param variables Non-secret variables in scope (name → value).
- * @returns The hint, or undefined.
- */
-export function literalValueHint(query: string, variables: RunVariables): string | undefined {
-    const named = new Set(referencedVariables(query));
-    const literal = Object.entries(variables)
-        .map(([name, variable]) => [name, variable.value.trim()] as const)
-        .filter(
-            ([name, value]) =>
-                !named.has(name) &&
-                value.length >= 3 &&
-                !/^(true|false|null)$/i.test(value) &&
-                query.includes(value),
-        );
-    if (literal.length === 0) {
-        return undefined;
-    }
-    const pairs = literal.map(([name, value]) => `%${name}% instead of "${value}"`).join(", ");
-    return `The query spells out values: did you mean ${pairs}? As written, every run searches for exactly these values. If so, fix the step's query with edit_steps.`;
-}
 
 /** Marker of the element text program. */
 export const ELEMENT_TEXT_MARKER = "familiar-element-text";
@@ -180,41 +119,4 @@ export async function lookAlikes(
     );
     const result = await driver.evaluate(program, { xpath, values: wanted }).catch(() => null);
     return result ?? undefined;
-}
-
-/**
- * What the recorder hears about look-alikes of a find's chosen element:
- * a refusal when the element shows every value the query names (so the
- * query cannot tell it from the others), else a note that the choice
- * rests on values the element does not show.
- *
- * @param query The find query as written (with `%variables%`).
- * @param values Non-secret variables in scope (name → value).
- * @param alikes The look-alikes found on the page.
- * @returns The refusal or note, or undefined when the element is the only one.
- */
-export function lookAlikeProblem(
-    query: string,
-    values: RunVariables,
-    alikes: LookAlikes | undefined,
-): { readonly refuse: boolean; readonly message: string } | undefined {
-    if (alikes === undefined || alikes.count === 0) {
-        return undefined;
-    }
-    const named = referencedVariables(query).filter((name) => values[name] !== undefined);
-    const isShown = (name: string): boolean =>
-        alikes.shown.includes((values[name]?.value ?? "").trim());
-    const unshown = named.filter((name) => !isShown(name));
-    const shownNames = named.filter(isShown);
-    const others = `${alikes.count} other element${alikes.count === 1 ? "" : "s"} like the chosen one show${alikes.count === 1 ? "s" : ""} ${alikes.shown.map((value) => `"${value}"`).join(", ")} too: ${alikes.texts.map((text) => `"${text}"`).join("; ")}${alikes.count > alikes.texts.length ? "; …" : ""}.`;
-    if (unshown.length === 0) {
-        return {
-            refuse: true,
-            message: `Not done: the query does not single out one element. ${others} ${shownNames.map((name) => `%${name}%`).join(", ")} alone cannot tell them apart, so a run would take any of them. Name in the query what marks the right one (often another value of the run as a parameter, e.g. the day for a time in a week view), or go to a page where the values are unique (e.g. a view of that one day by URL).`,
-        };
-    }
-    return {
-        refuse: false,
-        message: `${others} The choice between them rests on ${unshown.map((name) => `%${name}%`).join(", ")}, which the element itself does not show — check that the search picked the right one (it went by the page's layout), and give the step a check that names that value if the page afterwards shows it.`,
-    };
 }

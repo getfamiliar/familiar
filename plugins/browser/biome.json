@@ -8,5 +8,20 @@
             "**/*.tsx",
             "!src/components/ui"
         ]
-    }
+    },
+    "overrides": [
+        {
+            "includes": [
+                "src/host/script/**",
+                "src/host/record/RecordingScript.test.ts",
+                "src/host/store/AutomationExport.test.ts",
+                "src/e2e/**"
+            ],
+            "linter": {
+                "rules": {
+                    "suspicious": { "noTemplateCurlyInString": "off" }
+                }
+            }
+        }
+    ]
 }

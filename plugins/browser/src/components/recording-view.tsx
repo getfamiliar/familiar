@@ -5,6 +5,7 @@ import {
     Download,
     FlaskConical,
     Globe,
+    Hand,
     KeyRound,
     Loader2,
     MessageSquare,
@@ -18,17 +19,16 @@ import {
     X,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Badge, DataTable, Dialog, Field, HoverHint, Panel } from "@/components/bits";
+import { Badge, Dialog, Field, HoverHint, Panel } from "@/components/bits";
 import { DirectControl } from "@/components/direct-control";
 import { Markdown } from "@/components/markdown";
 import { PageHeader } from "@/components/page-header";
 import { Screencast } from "@/components/screencast";
-import { StepList } from "@/components/step-list";
+import { ScriptView } from "@/components/script-view";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import type { Step } from "@/host/store/Automation";
 import {
     type CookieKey,
     RECORDING_SOCKET_PATH,
@@ -42,6 +42,7 @@ import {
 } from "@/host/web/Protocol";
 import { apiFetch } from "@/lib/api";
 import type { Route } from "@/lib/route";
+import { cn } from "@/lib/utils";
 
 /** Header badge per status; progress itself is shown in the chat. */
 const STATUS_LABELS: Record<RecordingState["status"], string | null> = {
@@ -57,7 +58,7 @@ const STATUS_LABELS: Record<RecordingState["status"], string | null> = {
 
 /**
  * Live recording: the screencast with the chat (result previews arrive as
- * chat messages), either side by side or stacked — the user switches; steps,
+ * chat messages), either side by side or stacked — the user switches; script,
  * placeholders and secrets, and the visited domains in their own tabs.
  * Saving opens a dialog from the header, enabled once the assistant
  * reported the goal reached.
@@ -208,6 +209,17 @@ export function RecordingView({
                     ) : m.testRun ? (
                         // biome-ignore lint/suspicious/noArrayIndexKey: append-only log
                         <TestRunNote key={i} message={m} />
+                    ) : m.intervention ? (
+                        // biome-ignore lint/suspicious/noArrayIndexKey: append-only log
+                        <InterventionBubble key={i} message={m} />
+                    ) : m.interim ? (
+                        <div
+                            // biome-ignore lint/suspicious/noArrayIndexKey: append-only log
+                            key={i}
+                            className="mr-8 self-start border-l-2 border-muted-foreground/30 pl-3 text-muted-foreground"
+                        >
+                            <Markdown text={m.text} />
+                        </div>
                     ) : m.role === "system" && m.files && m.files.length > 0 && !m.result ? (
                         <div
                             // biome-ignore lint/suspicious/noArrayIndexKey: append-only log
@@ -425,7 +437,11 @@ export function RecordingView({
                 <div className="flex items-center justify-between gap-2">
                     <TabsList variant="line">
                         <TabsTrigger value="browser">Browser</TabsTrigger>
-                        <TabsTrigger value="steps">Steps ({countSteps(state.steps)})</TabsTrigger>
+                        <TabsTrigger value="script">
+                            Script (
+                            {state.script.trim() === "" ? 0 : state.script.split("\n").length}{" "}
+                            lines)
+                        </TabsTrigger>
                         <TabsTrigger value="variables">
                             Placeholders & secrets ({state.parameters.length + state.secrets.length}
                             )
@@ -464,20 +480,13 @@ export function RecordingView({
                         </div>
                     )}
                 </TabsContent>
-                <TabsContent value="steps" className="pt-2">
-                    <Panel
-                        title="Recorded steps"
-                        actions={
-                            state.openFrame ? (
-                                <Badge tone="info">
-                                    {state.openFrame.kind === "loop"
-                                        ? `in loop over ${state.openFrame.label}`
-                                        : `in path: ${state.openFrame.label}`}
-                                </Badge>
-                            ) : undefined
-                        }
-                    >
-                        <StepList steps={state.steps} startUrl={state.startUrl} />
+                <TabsContent value="script" className="pt-2">
+                    <Panel title="Script">
+                        <p className="mb-2 text-xs text-muted-foreground">
+                            Every run opens {state.startUrl}, then runs this script. The assistant
+                            writes it; ask in the chat for changes.
+                        </p>
+                        <ScriptView script={state.script} />
                     </Panel>
                 </TabsContent>
                 <TabsContent value="variables" className="pt-2">
@@ -499,6 +508,11 @@ export function RecordingView({
                                             </Badge>
                                             <span className="text-muted-foreground">
                                                 {p.description}
+                                                {p.type === "choice"
+                                                    ? ` (one of: ${(p.options ?? []).join(", ")})`
+                                                    : p.type === "number"
+                                                      ? " (a number)"
+                                                      : ""}
                                             </span>
                                         </li>
                                     ))}
@@ -577,17 +591,14 @@ function saveBlockedReason(state: RecordingState): string | null {
         return "Answer the open input first.";
     }
     if (state.editing) {
-        if (state.steps.length === 0) {
-            return "The plan is empty — an automation needs at least one step.";
+        if (state.script.trim().length === 0) {
+            return "The script is empty.";
         }
         if (!state.editing.hasChanges) {
             return `Nothing changed yet — v${state.editing.version} stays as it is.`;
         }
-    } else if (!state.result || state.steps.length === 0) {
+    } else if (!state.result || state.script.trim().length === 0) {
         return "Keep going with the automation until the goal is reached — then you can save it.";
-    }
-    if (state.openFrame) {
-        return `A ${state.openFrame.kind} is still open; tell the assistant to finish it first.`;
     }
     return null;
 }
@@ -657,13 +668,6 @@ function ResultPreview({
     return (
         <div className="flex flex-col gap-2 rounded-md border bg-card p-3 text-card-foreground">
             <p className="font-medium">{result.summary}</p>
-            {result.check && (
-                <Badge tone={result.check.achieved ? "good" : "bad"}>
-                    Control check: {result.check.achieved ? "confirmed" : "not confirmed"} —{" "}
-                    {result.check.evidence}
-                </Badge>
-            )}
-            {result.data && Object.keys(result.data).length > 0 && <DataTable data={result.data} />}
             {result.files && result.files.length > 0 && (
                 <FileList files={result.files} baseUrl={filesUrl} />
             )}
@@ -892,7 +896,8 @@ function SaveDialog({
     const editing = state.editing;
     const isNewVersion = editing !== undefined && !isImporting;
     const [description, setDescription] = useState(
-        editing?.description ?? state.result?.description ?? "",
+        // The assistant's checked description from finish wins over the saved one.
+        state.result?.description ?? editing?.description ?? "",
     );
     const [domains, setDomains] = useState(
         [...new Set([...(editing?.domains ?? []), ...state.suggestedDomains])].join("\n"),
@@ -1082,57 +1087,84 @@ function DiscardButton({
     readonly go: (route: Route) => void;
     readonly editedAutomationId?: string | undefined;
 }) {
-    const [confirming, setConfirming] = useState(false);
-    if (!confirming) {
-        return (
-            <Button variant="ghost" size="sm" onClick={() => setConfirming(true)}>
+    const [isConfirming, setIsConfirming] = useState(false);
+    const isEditing = editedAutomationId !== undefined;
+    return (
+        <>
+            <Button variant="ghost" size="sm" onClick={() => setIsConfirming(true)}>
                 <Trash2 /> Discard
             </Button>
-        );
-    }
-    return (
-        <div className="flex items-center gap-2 text-sm">
-            {editedAutomationId === undefined
-                ? "Discard everything recorded?"
-                : "Discard the changes? The saved version stays."}
-            <Button
-                variant="destructive"
-                size="sm"
-                onClick={() =>
-                    void apiFetch(`${api}/recordings/${encodeURIComponent(recordingId)}/discard`, {
-                        method: "POST",
-                    }).then(() =>
-                        go(
-                            editedAutomationId === undefined
-                                ? { view: "list" }
-                                : { view: "detail", id: editedAutomationId },
-                        ),
-                    )
-                }
-            >
-                Discard
-            </Button>
-            <Button variant="ghost" size="sm" onClick={() => setConfirming(false)}>
-                Keep
-            </Button>
-        </div>
+            {isConfirming && (
+                <Dialog
+                    title={isEditing ? "Discard the changes?" : "Discard the recording?"}
+                    onClose={() => setIsConfirming(false)}
+                >
+                    <p className="text-sm text-muted-foreground">
+                        {isEditing
+                            ? "Throws away everything changed in this recording. The saved version of the automation stays as it is."
+                            : "Throws away everything recorded so far, including the secrets entered for it."}
+                    </p>
+                    <div className="flex justify-end gap-2">
+                        <Button variant="ghost" onClick={() => setIsConfirming(false)}>
+                            Cancel
+                        </Button>
+                        <Button
+                            variant="destructive"
+                            onClick={() =>
+                                void apiFetch(
+                                    `${api}/recordings/${encodeURIComponent(recordingId)}/discard`,
+                                    { method: "POST" },
+                                ).then(() =>
+                                    go(
+                                        isEditing
+                                            ? { view: "detail", id: editedAutomationId }
+                                            : { view: "list" },
+                                    ),
+                                )
+                            }
+                        >
+                            <Trash2 /> Discard
+                        </Button>
+                    </div>
+                </Dialog>
+            )}
+        </>
     );
 }
 
 /**
- * Number of steps, loop bodies and paths included.
+ * A request to do something outside the browser ("Your turn"), in its own
+ * color; it shows whether it is still open.
  *
- * @param steps Steps.
- * @returns Count.
+ * @param props.message The request.
  */
-function countSteps(steps: readonly Step[]): number {
-    return steps.reduce(
-        (sum, step) =>
-            sum +
-            1 +
-            countSteps(step.forEach?.steps ?? []) +
-            (step.paths ?? []).reduce((pathSum, path) => pathSum + countSteps(path.steps), 0),
-        0,
+function InterventionBubble({ message }: { readonly message: RecordingMessage }) {
+    const status = message.intervention?.status ?? "waiting";
+    return (
+        <div
+            className={cn(
+                "mr-8 flex items-start gap-2 self-start rounded-lg border px-3 py-2",
+                status === "waiting"
+                    ? "border-amber-500/60 bg-amber-500/15 text-amber-950 dark:text-amber-100"
+                    : "border-amber-500/30 bg-amber-500/5 text-muted-foreground",
+            )}
+        >
+            {status === "waiting" ? (
+                <Hand className="mt-0.5 size-4 shrink-0 animate-pulse" />
+            ) : (
+                <Hand className="mt-0.5 size-4 shrink-0" />
+            )}
+            <div className="flex flex-col gap-1">
+                <span className="text-xs font-medium uppercase tracking-wide">
+                    {status === "waiting"
+                        ? "Your turn"
+                        : status === "done"
+                          ? "Your turn — done"
+                          : "Your turn — no longer waiting"}
+                </span>
+                <Markdown text={message.text} />
+            </div>
+        </div>
     );
 }
 
@@ -1385,14 +1417,14 @@ function TestRunNote({ message }: { readonly message: RecordingMessage }) {
 
 /**
  * Whether a chat line is a note about something the recording collected
- * (a step, a placeholder or secret, new domains) rather than a message.
+ * (a script change, a placeholder or secret, new domains) rather than a message.
  *
  * @param message Chat line.
  * @returns true for notes.
  */
 function isChatNote(message: RecordingMessage): boolean {
     return (
-        message.recordedStep !== undefined ||
+        message.scriptChanged === true ||
         message.addedVariable !== undefined ||
         message.addedDomains !== undefined
     );
@@ -1412,14 +1444,14 @@ function ChatNote({
     readonly message: RecordingMessage;
     readonly onOpen: (tab: string) => void;
 }) {
-    const note = message.recordedStep
+    const note = message.scriptChanged
         ? {
-              tab: "steps",
-              title: "Show the recorded steps",
+              tab: "script",
+              title: "Show the script",
               icon: CircleCheck,
               tone: "bg-emerald-500/15 text-emerald-800 hover:bg-emerald-500/25 dark:text-emerald-300",
-              label: "Step recorded:",
-              detail: message.recordedStep.intent,
+              label: "Script:",
+              detail: message.text,
           }
         : message.addedVariable?.kind === "parameter"
           ? {

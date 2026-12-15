@@ -3,7 +3,7 @@
  * No node imports: the page bundles this file.
  */
 
-import type { AutomationParameter, AutomationSecret, Step } from "../store/Automation.js";
+import type { AutomationParameter, AutomationSecret } from "../store/Automation.js";
 
 /** WebSocket path of a recording (below `/plugins/browser`). */
 export const RECORDING_SOCKET_PATH = "/recording";
@@ -133,8 +133,8 @@ export interface AutomationListItem {
     readonly thumbnail?: string;
     readonly version: number;
     readonly updatedAt: string;
-    readonly changeReason: "recorded" | "edited" | "healed" | "imported";
-    readonly stepCount: number;
+    readonly changeReason: "recorded" | "edited" | "healed" | "imported" | "copied";
+    readonly lineCount: number;
     readonly lastRun?: RunDto;
     /** Set when the newest finished run failed: the automation needs the user. */
     readonly attention?: Attention;
@@ -168,15 +168,16 @@ export interface RunDto {
     readonly versionUsed: number | null;
     readonly createdAt: string;
     readonly finishedAt: string | null;
+    /** The script's result text, or why it failed. */
     readonly summary?: string;
-    readonly data?: Record<string, unknown>;
     readonly files?: readonly { readonly name: string; readonly bytes: number }[];
-    readonly check?: { readonly achieved: boolean; readonly evidence: string };
-    readonly failedStep?: {
-        readonly stepId: string;
-        readonly intent: string;
+    /** Elements the run had to find anew (`<method>:<target>`). */
+    readonly healedElements?: readonly string[];
+    readonly failure?: {
+        /** Script line of the call that failed. */
+        readonly line: number;
         readonly reason: string;
-        /** The step is an access gate: the access unlocked by hand expired. */
+        /** A `gate` call failed: the access unlocked by hand expired. */
         readonly accessExpired?: boolean;
     };
     readonly hasFailureScreenshot: boolean;
@@ -188,10 +189,6 @@ export interface AutomationEditDto {
     readonly description: string;
     readonly domains: readonly string[];
     readonly requiresPrivileged: boolean;
-    /** Per step id: the user's checkboxes. */
-    readonly stepFlags: Readonly<
-        Record<string, { readonly approval: boolean; readonly optional: boolean }>
-    >;
 }
 
 /** POST /api/recordings. */
@@ -233,12 +230,8 @@ export interface RecordingMessage {
     readonly result?: RecordingResult;
     /** Files downloaded by the step this message reports. */
     readonly files?: readonly RecordingFile[];
-    /** Set on the note that a step was recorded (shown green, opens the steps). */
-    readonly recordedStep?: {
-        readonly id: string;
-        readonly type: Step["type"];
-        readonly intent: string;
-    };
+    /** Set on the note that the assistant wrote or changed the script (opens it). */
+    readonly scriptChanged?: boolean;
     /** Set on the note that a placeholder or secret was added (opens their tab). */
     readonly addedVariable?: {
         readonly kind: "parameter" | "secret";
@@ -249,6 +242,16 @@ export interface RecordingMessage {
     readonly addedDomains?: readonly string[];
     /** Set on the notes of a test run the assistant started. */
     readonly testRun?: "started" | "passed" | "failed";
+    /**
+     * A remark the assistant made between two tool calls (not its answer
+     * at the end of the turn): kept, shown quieter than the answer.
+     */
+    readonly interim?: boolean;
+    /** Set on a request to do something outside the browser ("Your turn"). */
+    readonly intervention?: {
+        /** waiting: not done yet; done: the page shows it; stopped: given up or stopped. */
+        readonly status: "waiting" | "done" | "stopped";
+    };
 }
 
 /** A file the recording browser downloaded, fetchable while the recording lives. */
@@ -272,10 +275,9 @@ export interface PendingInput {
 /** What the user reviews before saving. */
 export interface RecordingResult {
     readonly description: string;
+    /** The script's result text from its last full test run. */
     readonly summary: string;
-    readonly data?: Record<string, unknown>;
     readonly files?: readonly RecordingFile[];
-    readonly check?: { readonly achieved: boolean; readonly evidence: string };
 }
 
 /** Snapshot sent to the web UI. */
@@ -285,13 +287,8 @@ export interface RecordingState {
     readonly startUrl: string;
     readonly status: RecordingStatus;
     readonly error?: string;
-    readonly steps: readonly Step[];
-    /** Innermost open loop (label = its list) or path (label = its intent). */
-    readonly openFrame?: {
-        readonly kind: "loop" | "path";
-        readonly label: string;
-        readonly steps: number;
-    };
+    /** The automation's script as the assistant last wrote it. */
+    readonly script: string;
     readonly parameters: readonly AutomationParameter[];
     readonly secrets: readonly AutomationSecret[];
     readonly visitedHosts: readonly string[];

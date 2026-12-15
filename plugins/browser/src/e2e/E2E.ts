@@ -14,15 +14,16 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { HostLanguageModel } from "@getfamiliar/shared";
 import { DEFAULT_DOM_SETTLE_TIMEOUT_MS } from "../host/BrowserConfig.js";
 import { currentTimeNote } from "../host/CurrentTime.js";
-import { lookAlikes } from "../host/record/FindRules.js";
 import { StagehandDriver } from "../host/run/Driver.js";
-import { detectList } from "../host/run/LoopRows.js";
-import { type RunEvent, type RunOutcome, runAutomation } from "../host/run/Runner.js";
-import type { RunVariables } from "../host/run/Variables.js";
+import { checkOcclusion } from "../host/run/Outcome.js";
 import { BROWSER_IMAGE_NAME, prepareBrowserBuildContext } from "../host/runtime/BrowserImage.js";
 import { BrowserSession, browserResources } from "../host/runtime/BrowserSession.js";
 import { type BridgeCall, createModelBridge } from "../host/runtime/ModelBridge.js";
-import type { Automation, Step } from "../host/store/Automation.js";
+import { lookAlikes } from "../host/script/ElementProbes.js";
+import { LANGUAGE_API } from "../host/script/ScriptApi.js";
+import { checkScript } from "../host/script/ScriptLanguage.js";
+import { runScript, type ScriptEvent, type ScriptOutcome } from "../host/script/ScriptRunner.js";
+import type { Automation, CachedElement } from "../host/store/Automation.js";
 
 const PLUGIN_ROOT = path.resolve(import.meta.dirname, "../..");
 const REPO_ROOT = path.resolve(PLUGIN_ROOT, "../..");
@@ -97,8 +98,23 @@ async function buildImage(): Promise<void> {
     });
 }
 
-/** Automation skeleton. */
-function automation(id: string, startUrl: string, domains: string[], steps: Step[]): Automation {
+/**
+ * Automation skeleton.
+ *
+ * @param id Id.
+ * @param startUrl Start page.
+ * @param domains Allowed domains.
+ * @param script The script.
+ * @param elements Stored elements (`<method>:<target>`).
+ * @returns The automation.
+ */
+function automation(
+    id: string,
+    startUrl: string,
+    domains: string[],
+    script: string,
+    elements: Record<string, CachedElement> = {},
+): Automation {
     return {
         id,
         version: 1,
@@ -108,63 +124,51 @@ function automation(id: string, startUrl: string, domains: string[], steps: Step
         parameters: [],
         secrets: [],
         requiresPrivileged: false,
-        result: {},
-        steps,
+        script,
+        elements,
         createdAt: "",
         updatedAt: "",
         changeReason: "recorded",
     };
 }
 
-const LOGIN_STEPS: Step[] = [
-    {
-        id: "user",
-        intent: "type the user name",
-        type: "act",
-        actions: [
-            {
-                selector: "xpath=//*[@id='username']",
-                description: "user name field",
-                method: "fill",
-                arguments: ["%username%"],
-            },
-        ],
+/** Logs in unless the secure area already shows (a `wait_for` branch). */
+const LOGIN_SCRIPT = [
+    'const state = wait_for({ text: "Login Page" }, { text: "You logged into a secure area" });',
+    "if (state === 0) {",
+    '    fill("the user name field", secret("username"));',
+    '    fill("the password field", secret("password"));',
+    '    click("the Login button", { expect: { url: "*/secure", text: "You logged into a secure area" } });',
+    "}",
+    'return "Logged in";',
+].join("\n");
+
+/** The login page's elements as a recording would have stored them. */
+const LOGIN_ELEMENTS: Record<string, CachedElement> = {
+    "fill:the user name field": {
+        selector: "xpath=//*[@id='username']",
+        description: "user name field",
     },
-    {
-        id: "password",
-        intent: "type the password",
-        type: "act",
-        actions: [
-            {
-                selector: "xpath=//*[@id='password']",
-                description: "password field",
-                method: "fill",
-                arguments: ["%password%"],
-            },
-        ],
+    "fill:the password field": {
+        selector: "xpath=//*[@id='password']",
+        description: "password field",
     },
-    {
-        id: "submit",
-        intent: "click the Login button",
-        type: "act",
-        actions: [
-            {
-                selector: "xpath=/html/body/div[2]/div/div/form/button",
-                description: "Login button",
-                method: "click",
-                arguments: [],
-            },
-        ],
-        expected: { urlMatches: "/secure$", visibleText: "You logged into a secure area" },
+    "click:the Login button": {
+        selector: "xpath=/html/body/div[2]/div/div/form/button",
+        description: "Login button",
+        text: "Login",
     },
-];
+};
+
+/** The demo login's secrets. */
+const LOGIN_SECRETS = { username: DEMO_USER, password: DEMO_PASSWORD };
 
 /** Scenario definitions. */
 const SCENARIOS: Record<
     string,
     () => {
         automation: Automation;
-        variables: RunVariables;
+        secrets?: Record<string, string>;
         expectOk: boolean;
         /** Further checks on the browser after the run (no model calls). */
         afterRun?: (
@@ -178,9 +182,8 @@ const SCENARIOS: Record<
             "e2e-blobs",
             "https://the-internet.herokuapp.com/",
             ["the-internet.herokuapp.com"],
-            [],
+            'return "ok";',
         ),
-        variables: {},
         expectOk: true,
         afterRun: async (driver, session) => {
             // Like a click (user gesture): the page opens files it built in memory.
@@ -248,9 +251,8 @@ const SCENARIOS: Record<
             "e2e-reset",
             "https://the-internet.herokuapp.com/",
             ["the-internet.herokuapp.com"],
-            [],
+            'return "ok";',
         ),
-        variables: {},
         expectOk: true,
         afterRun: async (driver) => {
             const origin = "https://the-internet.herokuapp.com";
@@ -286,9 +288,8 @@ const SCENARIOS: Record<
             "e2e-find-look-alikes",
             "https://the-internet.herokuapp.com/",
             ["the-internet.herokuapp.com"],
-            [],
+            'return "ok";',
         ),
-        variables: {},
         expectOk: true,
         afterRun: async (driver) => {
             // A week view: day headers apart from the tiles, the same time on several days.
@@ -316,37 +317,65 @@ const SCENARIOS: Record<
             };
         },
     }),
-    "list-outside": () => ({
+    // A styled checkbox: a span in the label lies over the hidden input.
+    "styled-checkbox": () => ({
         automation: automation(
-            "e2e-list-outside",
+            "e2e-styled-checkbox",
             "https://the-internet.herokuapp.com/",
             ["the-internet.herokuapp.com"],
-            [],
+            'return "ok";',
         ),
-        variables: {},
         expectOk: true,
         afterRun: async (driver) => {
-            // The newest invoice in a box of its own, the older ones in a list.
             await driver.evaluate(() => {
                 document.body.innerHTML = `
-                    <section class="current"><h2>Current invoice</h2><p>November 2026</p><button>Download invoice</button></section>
-                    <ul class="archive">
-                        <li class="entry"><span>October 2026</span><button>PDF October</button></li>
-                        <li class="entry"><span>September 2026</span><button>PDF September</button></li>
-                        <li class="entry"><span>August 2026</span><button>PDF August</button></li>
-                    </ul>`;
+                    <style>
+                        label { position: relative; display: inline-block; padding: 4px; }
+                        label input { position: absolute; left: 4px; top: 4px; width: 16px; height: 16px; margin: 0; }
+                        label span.checkbox { position: absolute; left: 4px; top: 4px; width: 16px; height: 16px; background: #ccc; }
+                        .overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.3); }
+                    </style>
+                    <form><label><input id="remember" type="checkbox"><span class="checkbox"></span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Dieses Gerät speichern</label></form>
+                    <div class="login-layer" style="position: fixed; top: 0; right: 0; width: 300px; background: #fff">
+                        <p>Melden Sie sich an</p>
+                        <div class="field" style="position: relative">
+                            <input id="device" type="checkbox" style="position: absolute; left: 0; top: 0; width: 16px; height: 16px; margin: 0; opacity: 0">
+                            <span class="checkbox" style="position: absolute; left: 0; top: 0; width: 16px; height: 16px; background: #ccc"></span>
+                            <label for="device" style="padding-left: 24px">Gerät speichern</label>
+                        </div>
+                        <div class="field" style="position: relative; margin-top: 8px">
+                            <button id="layer-button">Anmelden</button>
+                            <span style="position: absolute; inset: 0; background: rgba(0,0,0,0.1)"></span>
+                        </div>
+                    </div>
+                    <p><button id="covered">Weiter</button></p>`;
             }, null);
-            const months = ["November 2026", "October 2026", "September 2026", "August 2026"];
-            const list = await detectList(
-                driver,
-                months.map((month) => [month]),
-            );
+            const styled = await checkOcclusion(driver, "xpath=//*[@id='remember']", "click");
+            const sibling = await checkOcclusion(driver, "xpath=//*[@id='device']", "click");
+            // A covered button inside the layer: the layer's own text is not
+            // what covers it.
+            const inLayer = await checkOcclusion(driver, "xpath=//*[@id='layer-button']", "click");
+            await driver.evaluate(() => {
+                const overlay = document.createElement("div");
+                overlay.className = "overlay";
+                document.body.appendChild(overlay);
+                const box = document.createElement("div");
+                box.className = "bootbox";
+                box.setAttribute("role", "dialog");
+                box.style.cssText = "position: fixed; top: 40%; left: 40%; background: #fff";
+                box.innerHTML = "<p>Nicht genügend Guthaben</p><button>OK</button>";
+                document.body.appendChild(box);
+            }, null);
+            const covered = await checkOcclusion(driver, "xpath=//*[@id='covered']", "click");
             return {
                 passed:
-                    "row" in list &&
-                    list.placed === 3 &&
-                    JSON.stringify(list.outside) === JSON.stringify([0]),
-                detail: list,
+                    !styled.occluded &&
+                    !sibling.occluded &&
+                    inLayer.occluded &&
+                    inLayer.coveredText === undefined &&
+                    covered.occluded &&
+                    covered.coveredText?.includes("Nicht genügend Guthaben") === true,
+                detail: { styled, sibling, inLayer, covered },
             };
         },
     }),
@@ -355,32 +384,65 @@ const SCENARIOS: Record<
             "e2e-login",
             "https://the-internet.herokuapp.com/login",
             ["the-internet.herokuapp.com"],
-            LOGIN_STEPS,
+            LOGIN_SCRIPT,
+            LOGIN_ELEMENTS,
         ),
-        variables: { username: { value: DEMO_USER }, password: { value: DEMO_PASSWORD } },
+        secrets: LOGIN_SECRETS,
         expectOk: true,
     }),
+    // The stored button selector no longer matches: found anew by its target.
     heal: () => ({
         automation: automation(
             "e2e-heal",
             "https://the-internet.herokuapp.com/login",
             ["the-internet.herokuapp.com"],
-            [
-                ...LOGIN_STEPS.slice(0, 2),
-                {
-                    ...(LOGIN_STEPS[2] as Step),
-                    actions: [
-                        {
-                            selector: "xpath=//button[@id='renamed-login']",
-                            description: "Login button",
-                            method: "click",
-                            arguments: [],
-                        },
-                    ],
+            LOGIN_SCRIPT,
+            {
+                ...LOGIN_ELEMENTS,
+                "click:the Login button": {
+                    selector: "xpath=//button[@id='renamed-login']",
+                    description: "Login button",
+                    text: "Login",
                 },
-            ],
+            },
         ),
-        variables: { username: { value: DEMO_USER }, password: { value: DEMO_PASSWORD } },
+        secrets: LOGIN_SECRETS,
+        expectOk: true,
+    }),
+    // The stored button showed another label: never clicked, the run fails.
+    "label-change": () => ({
+        automation: automation(
+            "e2e-label-change",
+            "https://the-internet.herokuapp.com/login",
+            ["the-internet.herokuapp.com"],
+            LOGIN_SCRIPT,
+            {
+                ...LOGIN_ELEMENTS,
+                "click:the Login button": {
+                    ...(LOGIN_ELEMENTS["click:the Login button"] as CachedElement),
+                    text: "Sign out",
+                },
+            },
+        ),
+        secrets: LOGIN_SECRETS,
+        expectOk: false,
+    }),
+    // Same, but the script says the label may change: clicked.
+    "label-may-change": () => ({
+        automation: automation(
+            "e2e-label-may-change",
+            "https://the-internet.herokuapp.com/login",
+            ["the-internet.herokuapp.com"],
+            LOGIN_SCRIPT.replace("{ expect:", "{ textMayChange: true, expect:"),
+            {
+                ...LOGIN_ELEMENTS,
+                "click:the Login button": {
+                    selector: "xpath=/html/body/div[2]/div/div/form/button",
+                    description: "Login button",
+                },
+            },
+        ),
+        secrets: LOGIN_SECRETS,
         expectOk: true,
     }),
     download: () => ({
@@ -389,22 +451,16 @@ const SCENARIOS: Record<
             "https://the-internet.herokuapp.com/download",
             ["the-internet.herokuapp.com"],
             [
-                {
-                    id: "file",
-                    intent: "download the first file in the list",
-                    type: "download",
-                    actions: [
-                        {
-                            selector: "xpath=//*[@id='content']//a[1]",
-                            description: "first file link",
-                            method: "click",
-                            arguments: [],
-                        },
-                    ],
+                'click("the first file link in the list", { expect: { downloads: 1 } });',
+                'return "Downloaded";',
+            ].join("\n"),
+            {
+                "click:the first file link in the list": {
+                    selector: "xpath=//*[@id='content']//a[1]",
+                    description: "first file link",
                 },
-            ],
+            },
         ),
-        variables: {},
         expectOk: true,
     }),
     loop: () => ({
@@ -413,72 +469,16 @@ const SCENARIOS: Record<
             "https://books.toscrape.com/catalogue/category/books/poetry_23/index.html",
             ["books.toscrape.com"],
             [
-                {
-                    id: "list",
-                    intent: "read the first three books",
-                    type: "extract",
-                    extract: {
-                        instruction:
-                            "the title and the absolute detail page URL of the first three books on this page",
-                        schema: {
-                            type: "object",
-                            properties: {
-                                books: {
-                                    type: "array",
-                                    items: {
-                                        type: "object",
-                                        properties: {
-                                            title: { type: "string" },
-                                            url: { type: "string" },
-                                        },
-                                        required: ["title", "url"],
-                                    },
-                                },
-                            },
-                            required: ["books"],
-                        },
-                        key: "books",
-                    },
-                },
-                {
-                    id: "each",
-                    intent: "for every book read its price and stock",
-                    type: "forEach",
-                    forEach: {
-                        source: "books",
-                        as: "book",
-                        steps: [
-                            {
-                                id: "open",
-                                intent: "open the book page",
-                                type: "goto",
-                                url: "%book_url%",
-                                expected: { visibleText: "Product Description" },
-                            },
-                            {
-                                id: "detail",
-                                intent: "read price and availability",
-                                type: "extract",
-                                extract: {
-                                    instruction: "the book title, its price and its availability",
-                                    schema: {
-                                        type: "object",
-                                        properties: {
-                                            title: { type: "string" },
-                                            price: { type: "string" },
-                                            availability: { type: "string" },
-                                        },
-                                        required: ["title", "price", "availability"],
-                                    },
-                                    key: "details",
-                                },
-                            },
-                        ],
-                    },
-                },
-            ],
+                'const books = extract("the title and the absolute detail page URL of the first three books on this page", { type: "array", items: { type: "object", properties: { title: { type: "string" }, url: { type: "string" } }, required: ["title", "url"] } });',
+                'let text = "";',
+                "for (const book of books) {",
+                '    open(book.url, { expect: { text: "Product Description" } });',
+                '    const detail = extract("the book title, its price and its availability", { type: "object", properties: { title: { type: "string" }, price: { type: "string" }, availability: { type: "string" } }, required: ["title", "price", "availability"] });',
+                "    text += `${detail.title}: ${detail.price} (${detail.availability})\\n`;",
+                "}",
+                "return text;",
+            ].join("\n"),
         ),
-        variables: {},
         expectOk: true,
     }),
     links: () => ({
@@ -487,36 +487,10 @@ const SCENARIOS: Record<
             "https://news.ycombinator.com/",
             ["news.ycombinator.com"],
             [
-                {
-                    id: "headlines",
-                    intent: "read the first five headlines with their links",
-                    type: "extract",
-                    extract: {
-                        instruction:
-                            "the headline and the link of the first five stories (the title link, not the site or comments link)",
-                        schema: {
-                            type: "object",
-                            properties: {
-                                stories: {
-                                    type: "array",
-                                    items: {
-                                        type: "object",
-                                        properties: {
-                                            headline: { type: "string" },
-                                            url: { type: "string" },
-                                        },
-                                        required: ["headline", "url"],
-                                    },
-                                },
-                            },
-                            required: ["stories"],
-                        },
-                        key: "stories",
-                    },
-                },
-            ],
+                'const stories = extract("the headline and the link of the first five stories (the title link, not the site or comments link)", { type: "array", items: { type: "object", properties: { headline: { type: "string" }, url: { type: "string" } }, required: ["headline", "url"] } });',
+                "return json(stories);",
+            ].join("\n"),
         ),
-        variables: {},
         expectOk: true,
     }),
     blocked: () => ({
@@ -525,16 +499,10 @@ const SCENARIOS: Record<
             "https://books.toscrape.com/",
             ["books.toscrape.com"],
             [
-                {
-                    id: "away",
-                    intent: "open example.com",
-                    type: "goto",
-                    url: "https://example.com/",
-                    expected: { visibleText: "Example Domain" },
-                },
-            ],
+                'open("https://example.com/", { expect: { text: "Example Domain" } });',
+                'return "should not get here";',
+            ].join("\n"),
         ),
-        variables: {},
         expectOk: false,
     }),
 };
@@ -552,7 +520,7 @@ async function runScenario(name: string): Promise<Record<string, unknown>> {
     }
     const resources = browserResources(PLUGIN_ROOT);
     const calls: BridgeCall[] = [];
-    const events: RunEvent[] = [];
+    const events: ScriptEvent[] = [];
     const llm = createModelBridge({
         executor: bastionModel("deepseek", "deepseek-v4-flash"),
         currentTime: () => currentTimeNote(Intl.DateTimeFormat().resolvedOptions().timeZone),
@@ -573,19 +541,27 @@ async function runScenario(name: string): Promise<Record<string, unknown>> {
         stagehandLogLevel: "off",
         log: { info: () => {}, warn: console.warn, error: console.error, debug: () => {} } as never,
     });
-    let outcome: RunOutcome;
+    let outcome: ScriptOutcome;
     try {
         const driver = new StagehandDriver(
             (selfHeal) => session.useStagehand(llm, selfHeal),
             session.cdp,
             scenario.automation.startUrl,
         );
-        outcome = await runAutomation({
+        outcome = await runScript({
             driver,
-            automation: scenario.automation,
-            variables: scenario.variables,
+            script: checkScript(scenario.automation.script, LANGUAGE_API, []),
+            elements: scenario.automation.elements,
+            params: {},
+            secrets: scenario.secrets ?? {},
             totp: {},
-            hooks: { onEvent: (event) => events.push(event) },
+            allowedDomains: scenario.automation.domains,
+            hooks: {
+                onEvent: (event) => {
+                    events.push(event);
+                    console.error(`[${name}] ${JSON.stringify(event)}`);
+                },
+            },
             signal: AbortSignal.timeout(180_000),
             outcomeTimeoutMs: 8000,
         });
@@ -602,10 +578,11 @@ async function runScenario(name: string): Promise<Record<string, unknown>> {
             ms: Date.now() - started,
             browserStartupMs: session.startupMs,
             llmCalls: calls.length,
-            healed: Object.fromEntries(
-                [...outcome.healed].map(([id, actions]) => [id, actions.map((a) => a.selector)]),
+            result: outcome.result,
+            healed: outcome.healed,
+            elements: Object.fromEntries(
+                [...outcome.elements].map(([key, element]) => [key, element.selector]),
             ),
-            extracts: outcome.extracts,
             downloads: await Promise.all(
                 outcome.downloads.map(async (d) => ({
                     name: d.suggestedFilename,

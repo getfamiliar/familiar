@@ -1,4 +1,5 @@
 import {
+    Copy,
     Download,
     KeyRound,
     Loader2,
@@ -14,12 +15,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Badge, Dialog, Field, HoverHint, Panel, StatusBadge } from "@/components/bits";
 import { PageHeader } from "@/components/page-header";
 import { RunResultBody } from "@/components/run-result";
-import { type StepFlags, StepList } from "@/components/step-list";
+import { ScriptView } from "@/components/script-view";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import type { Automation, Step } from "@/host/store/Automation";
+import type { Automation } from "@/host/store/Automation";
 import type { Attention, AutomationEditDto, RunDto } from "@/host/web/Protocol";
 import { apiFetch, formatTime } from "@/lib/api";
 import type { Route } from "@/lib/route";
@@ -49,21 +50,6 @@ const OPEN_SESSION_BUTTON = {
 /** Characters of a run's result shown in the table. */
 const RESULT_PREVIEW_LENGTH = 256;
 
-/** Flags of all steps (nested included). */
-function collectFlags(steps: readonly Step[], into: StepFlags = {}): StepFlags {
-    for (const step of steps) {
-        into[step.id] = { approval: step.approval === true, optional: step.optional === true };
-        // Not the host's childStepLists: that module would pull zod into the page bundle.
-        for (const nested of [
-            step.forEach?.steps ?? [],
-            ...(step.paths ?? []).map((p) => p.steps),
-        ]) {
-            collectFlags(nested, into);
-        }
-    }
-    return into;
-}
-
 /**
  * Whether a run has not finished yet.
  *
@@ -77,8 +63,7 @@ function isRunActive(run: RunDto): boolean {
 /**
  * One automation, below the web UI's breadcrumb ("… > Browser > <id>"):
  * header actions (test run, save, delete) and three tabs — the runs, the
- * steps with the user's checkboxes, and the settings with secrets and
- * versions.
+ * script (read-only), and the settings with secrets and versions.
  *
  * @param props.api API base.
  * @param props.id Automation id.
@@ -98,12 +83,12 @@ export function AutomationDetail({
     const [description, setDescription] = useState("");
     const [domains, setDomains] = useState("");
     const [requiresPrivileged, setRequiresPrivileged] = useState(false);
-    const [flags, setFlags] = useState<StepFlags>({});
     const [saving, setSaving] = useState(false);
     const [message, setMessage] = useState<string | null>(null);
     const [tab, setTab] = useState("runs");
     const [isTesting, setIsTesting] = useState(false);
     const [isDeleting, setIsDeleting] = useState(false);
+    const [isCopying, setIsCopying] = useState(false);
     const [shownRunId, setShownRunId] = useState<string | null>(null);
     const [isOpeningEditor, setIsOpeningEditor] = useState(false);
     const base = `${api}/automations/${encodeURIComponent(id)}`;
@@ -115,7 +100,6 @@ export function AutomationDetail({
             setDescription(detail.automation.description);
             setDomains(detail.automation.domains.join("\n"));
             setRequiresPrivileged(detail.automation.requiresPrivileged);
-            setFlags(collectFlags(detail.automation.steps));
             setError(null);
         } catch (e) {
             setError((e as Error).message);
@@ -153,10 +137,9 @@ export function AutomationDetail({
         return (
             description !== a.description ||
             domains.trim() !== a.domains.join("\n") ||
-            requiresPrivileged !== a.requiresPrivileged ||
-            JSON.stringify(flags) !== JSON.stringify(collectFlags(a.steps))
+            requiresPrivileged !== a.requiresPrivileged
         );
-    }, [data, description, domains, requiresPrivileged, flags]);
+    }, [data, description, domains, requiresPrivileged]);
 
     if (error) {
         return (
@@ -175,7 +158,12 @@ export function AutomationDetail({
         );
     }
     const automation = data.automation;
-    const stepCount = Object.keys(collectFlags(automation.steps)).length;
+    const lineCount = automation.script.split("\n").length;
+    const latestRun = data.runs.find((run) => !isRunActive(run));
+    const failedLine =
+        latestRun?.status === "failed" && latestRun.versionUsed === automation.version
+            ? latestRun.failure?.line
+            : undefined;
     const shownRun = data.runs.find((run) => run.id === shownRunId) ?? null;
 
     const save = async () => {
@@ -190,7 +178,6 @@ export function AutomationDetail({
                     .map((d) => d.trim())
                     .filter(Boolean),
                 requiresPrivileged,
-                stepFlags: flags,
             };
             await apiFetch(base, { method: "PUT", body });
             await load();
@@ -257,7 +244,7 @@ export function AutomationDetail({
                     ) : (
                         <>
                             {data.hasAccessGate && (
-                                <HoverHint hint="Solve the captcha or log in by hand again; the steps stay as they are.">
+                                <HoverHint hint="Solve the captcha or log in by hand again; the script stays as it is.">
                                     <Button
                                         size="sm"
                                         variant={
@@ -284,7 +271,7 @@ export function AutomationDetail({
                             </HoverHint>
                         </>
                     )}
-                    <HoverHint hint={dirty ? null : "No unsaved changes in steps or settings."}>
+                    <HoverHint hint={dirty ? null : "No unsaved changes in the settings."}>
                         <Button
                             size="sm"
                             variant={dirty ? "default" : "outline"}
@@ -294,7 +281,7 @@ export function AutomationDetail({
                             <Save /> Save
                         </Button>
                     </HoverHint>
-                    <HoverHint hint="Download as a file to import elsewhere. It holds the steps, URLs and check texts as recorded — no secrets, no logins, no example values, no preview image. Look through it before passing it on.">
+                    <HoverHint hint="Download as a file to import elsewhere. It holds the script with its URLs and check texts as written — no secrets, no logins, no example values, no preview image. Look through it before passing it on.">
                         <Button size="sm" variant="outline" asChild>
                             <a
                                 href={`${base}/export`}
@@ -302,6 +289,11 @@ export function AutomationDetail({
                             >
                                 <Download /> Export
                             </a>
+                        </Button>
+                    </HoverHint>
+                    <HoverHint hint="Copy it under a new id, with its secrets and browser profile (logins).">
+                        <Button size="sm" variant="outline" onClick={() => setIsCopying(true)}>
+                            <Copy /> Copy
                         </Button>
                     </HoverHint>
                     <Button size="sm" variant="outline" onClick={() => setIsDeleting(true)}>
@@ -339,7 +331,7 @@ export function AutomationDetail({
             <Tabs value={tab} onValueChange={setTab}>
                 <TabsList variant="line">
                     <TabsTrigger value="runs">Runs ({data.runs.length})</TabsTrigger>
-                    <TabsTrigger value="steps">Steps ({stepCount})</TabsTrigger>
+                    <TabsTrigger value="script">Script ({lineCount} lines)</TabsTrigger>
                     <TabsTrigger value="secrets">Secrets ({automation.secrets.length})</TabsTrigger>
                     <TabsTrigger value="versions">Versions ({data.history.length})</TabsTrigger>
                     <TabsTrigger value="settings">Settings</TabsTrigger>
@@ -354,13 +346,15 @@ export function AutomationDetail({
                         }
                     />
                 </TabsContent>
-                <TabsContent value="steps" className="pt-2">
+                <TabsContent value="script" className="pt-2">
                     <Panel>
-                        <StepList
-                            steps={automation.steps}
-                            startUrl={automation.startUrl}
-                            flags={flags}
-                            onFlags={setFlags}
+                        <p className="mb-2 text-xs text-muted-foreground">
+                            Every run opens {automation.startUrl}, then runs this script. To change
+                            it, use “Edit in chat”.
+                        </p>
+                        <ScriptView
+                            script={automation.script}
+                            {...(failedLine === undefined ? {} : { markedLine: failedLine })}
                         />
                     </Panel>
                 </TabsContent>
@@ -418,7 +412,13 @@ export function AutomationDetail({
                                         {automation.parameters.map((p) => (
                                             <li key={p.name}>
                                                 <code>%{p.name}%</code> — {p.description}
-                                                {p.example ? ` (e.g. ${p.example})` : ""}
+                                                {p.type === "choice"
+                                                    ? ` (one of: ${(p.options ?? []).join(", ")})`
+                                                    : p.type === "number"
+                                                      ? " (a number)"
+                                                      : p.example
+                                                        ? ` (e.g. ${p.example})`
+                                                        : ""}
                                             </li>
                                         ))}
                                     </ul>
@@ -434,6 +434,17 @@ export function AutomationDetail({
                     automation={automation}
                     onClose={() => setIsTesting(false)}
                     onStarted={(run) => go({ view: "run", runId: run.id })}
+                />
+            )}
+            {isCopying && (
+                <CopyDialog
+                    base={base}
+                    automationId={automation.id}
+                    onClose={() => setIsCopying(false)}
+                    onCopied={(id) => {
+                        setIsCopying(false);
+                        go({ view: "detail", id });
+                    }}
                 />
             )}
             {isDeleting && (
@@ -585,6 +596,82 @@ function RunsTable({
  * @param props.onClose Close.
  * @param props.onOpenLog Open the run's page with its full log.
  */
+/**
+ * Asks for the copy's id and copies the automation with its secrets and
+ * browser profile.
+ *
+ * @param props.base API base of the automation.
+ * @param props.automationId Its id (to suggest one for the copy).
+ * @param props.onClose Close without copying.
+ * @param props.onCopied The copy exists (with its id).
+ */
+function CopyDialog({
+    base,
+    automationId,
+    onClose,
+    onCopied,
+}: {
+    readonly base: string;
+    readonly automationId: string;
+    readonly onClose: () => void;
+    readonly onCopied: (id: string) => void;
+}) {
+    const [id, setId] = useState(`${automationId}-copy`);
+    const [isBusy, setIsBusy] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const isValid = /^[a-z0-9_-]+$/.test(id.trim());
+    const copy = async (): Promise<void> => {
+        setIsBusy(true);
+        setError(null);
+        try {
+            const result = await apiFetch<{ id: string }>(`${base}/copy`, {
+                method: "POST",
+                body: { id: id.trim() },
+            });
+            onCopied(result.id);
+        } catch (failure) {
+            setError(failure instanceof Error ? failure.message : String(failure));
+            setIsBusy(false);
+        }
+    };
+    return (
+        <Dialog title={`Copy ${automationId}`} onClose={onClose}>
+            <p className="text-sm text-muted-foreground">
+                The copy gets the script, settings and element cache, its own copies of the secrets
+                and the browser profile with its logins. Versions and run history stay with the
+                original.
+            </p>
+            <form
+                className="flex flex-col gap-3"
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    if (isValid && !isBusy) {
+                        void copy();
+                    }
+                }}
+            >
+                <Field label="New id" hint="Lowercase letters, digits, - and _.">
+                    <Input
+                        value={id}
+                        autoFocus
+                        onChange={(event) => setId(event.target.value)}
+                        aria-invalid={!isValid}
+                    />
+                </Field>
+                {error && <p className="text-sm text-destructive">{error}</p>}
+                <div className="flex justify-end gap-2">
+                    <Button type="button" variant="ghost" onClick={onClose}>
+                        Cancel
+                    </Button>
+                    <Button type="submit" disabled={!isValid || isBusy}>
+                        {isBusy ? <Loader2 className="animate-spin" /> : <Copy />} Copy
+                    </Button>
+                </div>
+            </form>
+        </Dialog>
+    );
+}
+
 function RunResultDialog({
     api,
     run,
@@ -801,6 +888,7 @@ function VersionsPanel({
         edited: "edited",
         healed: "self-healed",
         imported: "imported",
+        copied: "copied",
     };
     return (
         <Panel>
@@ -879,7 +967,7 @@ function AttentionNotice({
             </p>
             <p className="text-muted-foreground">
                 {isExpired
-                    ? "The site no longer accepts the captcha or login you did by hand, so every run stops at that point. Renew it: solve the captcha or log in once more — the steps stay as they are."
+                    ? "The site no longer accepts the captcha or login you did by hand, so every run stops at that point. Renew it: solve the captcha or log in once more — the script stays as it is."
                     : attention.reason}
             </p>
             <div className="flex flex-wrap gap-2">

@@ -1,18 +1,14 @@
-import {
-    CHROMIUM_BACKGROUND_HOSTS,
-    type EgressDecision,
-    INFRASTRUCTURE_HOSTS,
-} from "../runtime/BrowserSession.js";
+import { CHROMIUM_BACKGROUND_HOSTS, type EgressDecision } from "../runtime/BrowserSession.js";
 
 /**
  * Hosts a recording actually used: allowed egress decisions, minus the
- * browser's own infrastructure and background traffic.
+ * browser's own background traffic.
  *
  * @param decisions Egress proxy log.
  * @returns Distinct hosts in first-seen order.
  */
 export function visitedHosts(decisions: readonly EgressDecision[]): string[] {
-    const ignored = new Set([...INFRASTRUCTURE_HOSTS, ...CHROMIUM_BACKGROUND_HOSTS]);
+    const ignored = new Set(CHROMIUM_BACKGROUND_HOSTS);
     const hosts: string[] = [];
     for (const decision of decisions) {
         const host = decision.host?.toLowerCase();

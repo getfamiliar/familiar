@@ -1,4 +1,4 @@
-import { accessGateOf } from "../run/Attention.js";
+import { accessGateLine } from "../run/Attention.js";
 import { AUTOMATION_ID_PATTERN, type Automation } from "../store/Automation.js";
 import { draftFromExport, type ExportedAutomation } from "../store/AutomationExport.js";
 import { AutomationNotFoundError } from "../store/AutomationStore.js";
@@ -144,9 +144,9 @@ export class RecordingService {
             }
             throw error;
         });
-        if (purpose === "renew" && accessGateOf(base) === undefined) {
+        if (purpose === "renew" && accessGateLine(base) === undefined) {
             throw new RecordingRequestError(
-                `"${automationId}" has no step that depends on access unlocked by hand; edit it by chat instead.`,
+                `"${automationId}" marks no call as depending on access unlocked by hand (gate: true); edit it by chat instead.`,
             );
         }
         this.refuseWhenOpen(automationId);

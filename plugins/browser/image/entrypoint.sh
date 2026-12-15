@@ -51,7 +51,7 @@ exec chromium \
     --disable-domain-reliability \
     --disable-sync \
     --no-pings \
-    --load-extension=/opt/extensions/stagehand,/opt/extensions/consent-o-matic \
+    --load-extension=/opt/extensions/stagehand \
     --no-first-run \
     --no-default-browser-check \
     --password-store=basic \

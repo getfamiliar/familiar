@@ -6,8 +6,6 @@ import {
     AutomationSchema,
     AutomationSecretSchema,
     isValidDomainPattern,
-    mapChildSteps,
-    type Step,
 } from "./Automation.js";
 import type { AutomationDraft } from "./AutomationStore.js";
 
@@ -15,7 +13,10 @@ import type { AutomationDraft } from "./AutomationStore.js";
 export const EXPORT_FORMAT = "familiar-browser-automation";
 
 /** Version of the export format this code writes and reads. */
-export const EXPORT_FORMAT_VERSION = 1;
+export const EXPORT_FORMAT_VERSION = 2;
+
+/** Exports before this version hold steps instead of a script and cannot be read. */
+const FIRST_SCRIPT_FORMAT_VERSION = 2;
 
 /** An exported file that cannot be imported (shown to the user as is). */
 export class ImportInvalidError extends Error {
@@ -27,8 +28,9 @@ export class ImportInvalidError extends Error {
 
 /**
  * An exported automation: the shareable part of `automation.json`. Instance
- * data (version, timestamps, thumbnail, heal marks, parameter examples,
- * secret store names) is left out. Unknown fields are ignored on load
+ * data (version, timestamps, thumbnail, the element cache, parameter
+ * examples, secret store names) is left out: the importing installation
+ * finds the elements again on its first run. Unknown fields are ignored on load
  * (zod's default `strip`, as in {@link AutomationSchema}), so files of other
  * versions stay readable.
  */
@@ -41,6 +43,7 @@ export const ExportedAutomationSchema = AutomationSchema.omit({
     thumbnail: true,
     parameters: true,
     secrets: true,
+    elements: true,
 }).extend({
     format: z.literal(EXPORT_FORMAT),
     formatVersion: z.number().int().min(1),
@@ -52,21 +55,8 @@ export const ExportedAutomationSchema = AutomationSchema.omit({
 export type ExportedAutomation = z.infer<typeof ExportedAutomationSchema>;
 
 /**
- * Steps without their heal marks (a run of this installation set them).
- *
- * @param steps Steps.
- * @returns Copies without `healedAt`, nested lists included.
- */
-function withoutHealMarks(steps: readonly Step[]): Step[] {
-    return steps.map((step) => {
-        const { healedAt: _healedAt, ...rest } = step;
-        return mapChildSteps(rest, withoutHealMarks);
-    });
-}
-
-/**
- * The shareable form of an automation. Mechanical only: step texts, URLs
- * and checks stay as recorded.
+ * The shareable form of an automation. Mechanical only: the script stays
+ * as written.
  *
  * @param automation The stored automation.
  * @returns The export.
@@ -86,8 +76,7 @@ export function toExport(automation: Automation): ExportedAutomation {
             ...(description === undefined ? {} : { description }),
         })),
         requiresPrivileged: automation.requiresPrivileged,
-        result: { ...automation.result },
-        steps: withoutHealMarks(automation.steps),
+        script: automation.script,
     };
 }
 
@@ -109,6 +98,11 @@ export function parseExport(json: unknown): ExportedAutomation {
     if (typeof formatVersion === "number" && formatVersion > EXPORT_FORMAT_VERSION) {
         throw new ImportInvalidError(
             `The file was exported in format version ${formatVersion}; this installation reads up to version ${EXPORT_FORMAT_VERSION}. Update Familiar first.`,
+        );
+    }
+    if (typeof formatVersion === "number" && formatVersion < FIRST_SCRIPT_FORMAT_VERSION) {
+        throw new ImportInvalidError(
+            `The file was exported in format version ${formatVersion}, from before automations became scripts; it cannot be imported. Record the automation anew.`,
         );
     }
     const parsed = ExportedAutomationSchema.safeParse(json);
@@ -152,7 +146,7 @@ export function draftFromExport(
             secret: `browser/${automationId}/${secret.variable}`,
         })),
         requiresPrivileged: exported.requiresPrivileged,
-        result: { ...exported.result },
-        steps: exported.steps,
+        script: exported.script,
+        elements: {},
     };
 }

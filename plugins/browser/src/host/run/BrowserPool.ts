@@ -54,6 +54,16 @@ export class BrowserPool {
         };
     }
 
+    /**
+     * Whether a browser of this automation runs now (it writes the profile).
+     *
+     * @param automationId Automation id.
+     * @returns True while a run or recording holds it.
+     */
+    isBusy(automationId: string): boolean {
+        return this.busyAutomations.has(automationId);
+    }
+
     /** Sessions running now. */
     get running(): number {
         return this.active;

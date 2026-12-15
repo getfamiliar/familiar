@@ -162,13 +162,13 @@ export class AutomationStore {
      * Create a new automation (version 1).
      *
      * @param draft Content.
-     * @param reason Why it exists: recorded here or imported from an export.
+     * @param reason Why it exists: recorded here, imported from an export or copied.
      * @returns The stored automation.
      * @throws {AutomationExistsError} When the id is taken.
      */
     async create(
         draft: AutomationDraft,
-        reason: "recorded" | "imported" = "recorded",
+        reason: "recorded" | "imported" | "copied" = "recorded",
     ): Promise<Automation> {
         const dir = this.dirOf(draft.id);
         try {
@@ -273,6 +273,52 @@ export class AutomationStore {
     }
 
     /**
+     * Copy an automation under a new id: its current version (as version 1
+     * of the copy, origin "copied") with the element cache, and its browser
+     * profile (logins, cookies). Not copied: older versions and run logs.
+     * Secrets are not this store's business: the copy names its own,
+     * `browser/<newId>/<variable>`, and the caller copies the values.
+     *
+     * @param sourceId Automation to copy.
+     * @param newId Id of the copy.
+     * @returns The copy.
+     * @throws {AutomationNotFoundError} When the source is missing or the new id is malformed.
+     * @throws {AutomationExistsError} When the new id is taken.
+     */
+    async copy(sourceId: string, newId: string): Promise<Automation> {
+        const source = await this.get(sourceId);
+        const targetDir = this.dirOf(newId);
+        if (await isPresent(targetDir)) {
+            throw new AutomationExistsError(newId);
+        }
+        try {
+            const sourceProfile = this.profileDir(sourceId);
+            if (await isPresent(sourceProfile)) {
+                await fs.cp(sourceProfile, this.profileDir(newId), {
+                    recursive: true,
+                    // Chromium's lock files belong to the browser that left them.
+                    filter: (file) => !path.basename(file).startsWith("Singleton"),
+                });
+            }
+            const { version, createdAt, updatedAt, changeReason, ...content } = source;
+            return await this.create(
+                {
+                    ...content,
+                    id: newId,
+                    secrets: source.secrets.map((secret) => ({
+                        ...secret,
+                        secret: `browser/${newId}/${secret.variable}`,
+                    })),
+                },
+                "copied",
+            );
+        } catch (error) {
+            await fs.rm(targetDir, { recursive: true, force: true });
+            throw error;
+        }
+    }
+
+    /**
      * Delete an automation with profile, history and run logs.
      *
      * @param id Automation id.
@@ -312,4 +358,17 @@ async function atomicWrite(file: string, body: string): Promise<void> {
     const temp = `${file}.${randomBytes(4).toString("hex")}.tmp`;
     await fs.writeFile(temp, body, { mode: 0o600 });
     await fs.rename(temp, file);
+}
+
+/**
+ * Whether a path exists.
+ *
+ * @param target Path.
+ * @returns True when it exists.
+ */
+async function isPresent(target: string): Promise<boolean> {
+    return fs
+        .access(target)
+        .then(() => true)
+        .catch(() => false);
 }

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { accessGateOf, attentionOf } from "./Attention.js";
+import { accessGateLine, attentionOf } from "./Attention.js";
 import type { RunResult, RunRow } from "./RunStore.js";
 
 /**
@@ -40,9 +40,8 @@ describe("attentionOf", () => {
         const attention = attentionOf(
             run("failed", {
                 summary: "",
-                failedStep: {
-                    stepId: "s1",
-                    intent: "open the account",
+                failure: {
+                    line: 3,
                     reason: "the access unlocked by hand seems to have expired",
                     accessExpired: true,
                 },
@@ -56,7 +55,7 @@ describe("attentionOf", () => {
         const withStep = attentionOf(
             run("failed", {
                 summary: "",
-                failedStep: { stepId: "s2", intent: "download", reason: "no download" },
+                failure: { line: 7, reason: "no download" },
             }),
         );
         assert.deepEqual([withStep?.kind, withStep?.reason], ["failed", "no download"]);
@@ -64,32 +63,17 @@ describe("attentionOf", () => {
     });
 });
 
-describe("accessGateOf", () => {
-    it("finds the gate step, also inside paths", () => {
-        const gate = accessGateOf({
-            steps: [
-                { id: "s1", intent: "banner", type: "act", optional: true },
-                {
-                    id: "s2",
-                    intent: "login",
-                    type: "branch",
-                    paths: [
-                        {
-                            id: "p1",
-                            steps: [
-                                {
-                                    id: "s3",
-                                    intent: "reached by hand",
-                                    type: "goto",
-                                    accessGate: true,
-                                },
-                            ],
-                        },
-                    ],
-                },
-            ],
-        });
-        assert.equal(gate?.id, "s3");
-        assert.equal(accessGateOf({ steps: [] }), undefined);
+describe("accessGateLine", () => {
+    it("finds the first call marked as gate, also inside branches", () => {
+        const script = [
+            'click("the cookie banner", { optional: true, expect: { absent: "Cookies" } });',
+            'if (shows("Anmelden")) {',
+            '    open("https://portal.example/home", { gate: true, expect: { text: "Willkommen" } });',
+            "}",
+            'return "ok";',
+        ].join("\n");
+        assert.equal(accessGateLine({ script, parameters: [] }), 3);
+        assert.equal(accessGateLine({ script: 'return "ok";', parameters: [] }), undefined);
+        assert.equal(accessGateLine({ script: "click(", parameters: [] }), undefined);
     });
 });

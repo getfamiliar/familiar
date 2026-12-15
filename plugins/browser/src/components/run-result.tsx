@@ -1,13 +1,12 @@
 import { Download, Image } from "lucide-react";
-import { DataTable } from "@/components/bits";
 import { Markdown } from "@/components/markdown";
 import type { RunDto } from "@/host/web/Protocol";
 import { formatBytes, formatTime } from "@/lib/api";
 
 /**
  * What a run produced: who started it, the request, the summary as
- * markdown, error, failed step, control check, data, files and the
- * failure screenshot.
+ * markdown, error, the script line it failed at, healed elements, files
+ * and the failure screenshot.
  *
  * @param props.api API base.
  * @param props.run Run.
@@ -29,19 +28,16 @@ export function RunResultBody({ api, run }: { readonly api: string; readonly run
             {run.error && run.error !== run.summary && (
                 <p className="text-sm whitespace-pre-wrap text-destructive">{run.error}</p>
             )}
-            {run.failedStep && (
+            {run.failure && (
                 <p className="text-sm">
-                    Failed at step <code>{run.failedStep.stepId}</code> “{run.failedStep.intent}”:{" "}
-                    {run.failedStep.reason}
+                    Failed at line {run.failure.line} of the script: {run.failure.reason}
                 </p>
             )}
-            {run.check && (
-                <p className="text-sm">
-                    Control check: {run.check.achieved ? "confirmed" : "not confirmed"} —{" "}
-                    {run.check.evidence}
+            {run.healedElements && run.healedElements.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                    Found anew (the site changed): {run.healedElements.join(", ")}
                 </p>
             )}
-            {run.data && Object.keys(run.data).length > 0 && <DataTable data={run.data} />}
             {(run.files?.length || run.hasFailureScreenshot) && (
                 <div className="flex flex-wrap gap-2">
                     {run.files?.map((f) => (

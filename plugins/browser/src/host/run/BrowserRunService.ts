@@ -10,31 +10,22 @@ import type {
 } from "@getfamiliar/shared";
 import { type BrowserSettings, readBrowserSettings } from "../BrowserConfig.js";
 import { currentTimeNote, userTimezone } from "../CurrentTime.js";
-import {
-    bindParameters,
-    CHECK_SCHEMA,
-    checkInstruction,
-    MissingParametersError,
-    summarizeRun,
-} from "../pilot/Pilot.js";
+import { modelPicker } from "../pilot/Pick.js";
+import { bindParameters, InvalidParametersError, MissingParametersError } from "../pilot/Pilot.js";
 import { Screencaster } from "../record/Screencaster.js";
 import { BrowserSession } from "../runtime/BrowserSession.js";
 import { createModelBridge } from "../runtime/ModelBridge.js";
-import {
-    type Action,
-    type Automation,
-    allSteps,
-    mapChildSteps,
-    type Step,
-} from "../store/Automation.js";
+import { LANGUAGE_API } from "../script/ScriptApi.js";
+import { checkScript } from "../script/ScriptLanguage.js";
+import { runScript, type ScriptEvent, type ScriptHooks } from "../script/ScriptRunner.js";
+import type { Automation, CachedElement } from "../store/Automation.js";
 import { AutomationNotFoundError, type AutomationStore } from "../store/AutomationStore.js";
 import type { RunLogEntry } from "../web/Protocol.js";
 import type { BrowserPool } from "./BrowserPool.js";
 import { type CompletedDownload, StagehandDriver } from "./Driver.js";
 import { RunLog } from "./RunLog.js";
-import { type RunEvent, type RunHooks, runAutomation } from "./Runner.js";
 import type { RunResult, RunRow, RunStore } from "./RunStore.js";
-import { parseTotpSecret, type RunVariables, type TotpParameters } from "./Variables.js";
+import { parseTotpSecret, type TotpParameters } from "./Variables.js";
 
 /** Paths of the plugin's image, seccomp profile and egress script. */
 export interface BrowserResources {
@@ -47,7 +38,7 @@ export type RunHookFactory = (
     run: RunRow,
     automation: Automation,
     signal: AbortSignal,
-) => Omit<RunHooks, "onEvent">;
+) => Omit<ScriptHooks, "onEvent">;
 
 /** Topic of the record-only event a web UI test run is filed under. */
 export const BROWSER_RUN_TOPIC = "browser:run";
@@ -70,7 +61,7 @@ export interface RunUpdate {
     readonly runId: string;
     readonly automationId: string;
     readonly event:
-        | RunEvent
+        | ScriptEvent
         | {
               readonly type: "run-status";
               readonly status: RunRow["status"];
@@ -82,7 +73,7 @@ export interface RunUpdate {
 interface LiveRun {
     readonly log: RunLog;
     /** Starts the screencast; set while the run's browser is open. */
-    startFrames?: () => Promise<Screencaster>;
+    startFrames?: () => Promise<Screencaster | undefined>;
     /** The started screencast (shared by all viewers). */
     frames?: Promise<Screencaster | undefined>;
 }
@@ -102,10 +93,10 @@ export class PrivilegedAutomationError extends Error {
 
 /**
  * Runs browser automations: queue (pool), one browser session per run,
- * parameter binding, the runner with its heal ladder, result assembly
- * (scratch files for the agent, markdown summary, control check),
- * persisting heals after a fully successful run, and settling the
- * suspended agent tool call.
+ * parameter binding, the script with its element cache and heal ladder,
+ * result assembly (the script's text, scratch files for the agent),
+ * persisting found elements after a fully successful run, and settling
+ * the suspended agent tool call.
  */
 export class BrowserRunService {
     private readonly controllers = new Map<string, AbortController>();
@@ -180,13 +171,21 @@ export class BrowserRunService {
         if (!live?.startFrames) {
             return undefined;
         }
-        live.frames ??= live.startFrames().catch((error: unknown) => {
-            this.deps.log.warn(
-                `browser: live view of run ${runId} could not start: ${error instanceof Error ? error.message : String(error)}`,
-            );
-            live.frames = undefined;
-            return undefined;
-        });
+        live.frames ??= live.startFrames().then(
+            (frames) => {
+                if (frames === undefined) {
+                    live.frames = undefined;
+                }
+                return frames;
+            },
+            (error: unknown) => {
+                this.deps.log.warn(
+                    `browser: live view of run ${runId} could not start: ${error instanceof Error ? error.message : String(error)}`,
+                );
+                live.frames = undefined;
+                return undefined;
+            },
+        );
         return live.frames;
     }
 
@@ -335,45 +334,23 @@ export class BrowserRunService {
                 });
                 appendLog({ type: "run-start", version: automation.version, prompt: run.prompt });
                 const models = await this.resolveModels(settings);
-                if (
-                    models.vision === null &&
-                    allSteps(automation.steps).some((step) => step.extract?.screenshot === true)
-                ) {
-                    this.deps.log.warn(
-                        `browser: run ${run.id} of automation "${automation.id}" has screenshot extracts but no vision model (browser.models.vision); the executor gets the screenshots`,
-                    );
-                    appendLog({
-                        type: "error",
-                        message:
-                            "screenshot extract without vision model (browser.models.vision): the executor gets the screenshots",
-                    });
-                }
-                const { variables, totp } = await this.secretVariables(automation);
-                log.setSecrets(
-                    Object.entries(variables).map(([variable, entry]) => ({
-                        variable,
-                        value: entry.value,
-                    })),
+                const script = checkScript(
+                    automation.script,
+                    LANGUAGE_API,
+                    automation.parameters.map((parameter) => parameter.name),
                 );
-                const parameters = await bindParameters(
+                const { secrets, totp } = await this.secretValues(automation);
+                log.setSecrets(
+                    Object.entries(secrets).map(([variable, value]) => ({ variable, value })),
+                );
+                const params = await bindParameters(
                     models.pilot,
                     automation,
                     run.prompt,
                     currentTimeNote(userTimezone(this.deps.ctx.config)),
                 );
                 if (automation.parameters.length > 0) {
-                    appendLog({
-                        type: "parameters",
-                        model: models.pilot.label,
-                        values: parameters,
-                    });
-                }
-                for (const [name, value] of Object.entries(parameters)) {
-                    variables[name] = {
-                        value,
-                        description:
-                            automation.parameters.find((p) => p.name === name)?.description ?? name,
-                    };
+                    appendLog({ type: "parameters", model: models.pilot.label, values: params });
                 }
                 session = await BrowserSession.start({
                     sessionId: run.id,
@@ -414,18 +391,30 @@ export class BrowserRunService {
                         bytes: download.bytes,
                     });
                 live.startFrames = async () => {
+                    // Never through driver.ready(): a viewer must not open
+                    // tabs. Before the run's tab exists, the viewer asks again.
+                    const targetId = driver.currentTargetId();
+                    if (targetId === undefined) {
+                        return undefined;
+                    }
                     const screencaster = new Screencaster(activeSession.cdp, {
                         width: settings.width,
                         height: settings.height,
                     });
-                    await screencaster.start(await driver.pageTargetId());
+                    await screencaster.start(targetId);
                     return screencaster;
                 };
-                const outcome = await runAutomation({
+                const outcome = await runScript({
                     driver,
-                    automation,
-                    variables,
+                    script,
+                    elements: automation.elements,
+                    params,
+                    secrets,
                     totp,
+                    allowedDomains: automation.domains,
+                    pick: modelPicker(models.executor, () =>
+                        currentTimeNote(userTimezone(this.deps.ctx.config)),
+                    ),
                     hooks: {
                         ...this.deps.hooks(run, automation, controller.signal),
                         onEvent: (event) => {
@@ -441,26 +430,20 @@ export class BrowserRunService {
                     if (shot) {
                         await fs.writeFile(path.join(runDir, "failure.png"), shot);
                     }
-                    const reason = `Step "${outcome.failure?.intent}" failed: ${outcome.failure?.reason}`;
+                    const reason = outcome.failure
+                        ? `Line ${outcome.failure.line}: ${outcome.failure.reason}`
+                        : "the script failed";
                     await this.finish(
                         run,
                         "failed",
                         {
                             summary: reason,
-                            ...(outcome.failure ? { failedStep: outcome.failure } : {}),
-                            skippedSteps: outcome.skipped,
+                            ...(outcome.failure ? { failure: outcome.failure } : {}),
                         },
                         reason,
                         false,
                     );
                     return;
-                }
-                let check: RunResult["check"];
-                if (automation.result.check) {
-                    check = (await driver.extract(
-                        checkInstruction(automation.result.check),
-                        CHECK_SCHEMA,
-                    )) as RunResult["check"];
                 }
                 const files = await this.collectFiles(
                     run,
@@ -468,46 +451,28 @@ export class BrowserRunService {
                     session.options.downloadsDir,
                     outcome.downloads,
                 );
-                const summary = await summarizeRun(models.pilot, {
-                    automation,
-                    prompt: run.prompt,
-                    extracts: outcome.extracts,
-                    downloads: outcome.downloads,
-                    ...(check ? { check } : {}),
-                    currentTime: currentTimeNote(userTimezone(this.deps.ctx.config)),
-                }).catch(
-                    (error: unknown) =>
-                        `(summary failed: ${error instanceof Error ? error.message : String(error)})`,
-                );
-                const healedSteps = [...outcome.healed.keys()];
-                if (healedSteps.length > 0) {
-                    await this.persistHeals(automation, outcome.healed, appendLog);
+                if (outcome.elements.size > 0) {
+                    await this.persistElements(automation, outcome.elements, appendLog);
                 }
-                const failedCheck = check !== undefined && !check.achieved;
                 await this.finish(
                     run,
-                    failedCheck ? "failed" : "succeeded",
+                    "succeeded",
                     {
-                        summary,
-                        ...(Object.keys(outcome.extracts).length > 0
-                            ? { data: outcome.extracts }
-                            : {}),
+                        summary: outcome.result ?? "Done.",
                         ...(files.length > 0 ? { files } : {}),
-                        ...(check ? { check } : {}),
-                        ...(healedSteps.length > 0 ? { healedSteps } : {}),
-                        ...(outcome.skipped.length > 0 ? { skippedSteps: outcome.skipped } : {}),
+                        ...(outcome.healed.length > 0 ? { healed: outcome.healed } : {}),
                     },
-                    failedCheck
-                        ? `The control check did not confirm success: ${check?.evidence ?? ""}`
-                        : null,
-                    healedSteps.length > 0,
+                    null,
+                    outcome.healed.length > 0,
                 );
             } finally {
                 clearTimeout(timer);
             }
         } catch (error) {
             const message =
-                error instanceof MissingParametersError || error instanceof AutomationNotFoundError
+                error instanceof MissingParametersError ||
+                error instanceof InvalidParametersError ||
+                error instanceof AutomationNotFoundError
                     ? error.message
                     : `Browser automation run failed: ${error instanceof Error ? error.message : String(error)}`;
             appendLog({ type: "error", message });
@@ -580,14 +545,16 @@ export class BrowserRunService {
     }
 
     /**
-     * Secrets of an automation as Stagehand variables (TOTP as generators).
+     * Secret values of an automation by variable (TOTP as generators).
      *
+     * @param automation Automation.
+     * @returns Values (for `secret()` in the script) and TOTP generators.
      * @throws If a secret is missing.
      */
-    private async secretVariables(
+    private async secretValues(
         automation: Automation,
-    ): Promise<{ variables: RunVariables; totp: Record<string, TotpParameters> }> {
-        const variables: RunVariables = {};
+    ): Promise<{ secrets: Record<string, string>; totp: Record<string, TotpParameters> }> {
+        const secrets: Record<string, string> = {};
         const totp: Record<string, TotpParameters> = {};
         for (const secret of automation.secrets) {
             let value: string;
@@ -601,13 +568,10 @@ export class BrowserRunService {
             if (secret.kind === "totp") {
                 totp[secret.variable] = parseTotpSecret(value);
             } else {
-                variables[secret.variable] = {
-                    value,
-                    description: secret.description ?? secret.kind,
-                };
+                secrets[secret.variable] = value;
             }
         }
-        return { variables, totp };
+        return { secrets, totp };
     }
 
     /**
@@ -652,34 +616,30 @@ export class BrowserRunService {
     }
 
     /**
-     * Write healed actions as a new version — only after a fully
+     * Write elements the run found (first run after an import) or found
+     * anew (heals) into the cache as a new version — only after a fully
      * successful run, and only if nobody changed the automation meanwhile.
+     *
+     * @param used The automation version the run used.
+     * @param elements Found elements by `<method>:<target>`.
+     * @param appendLog Run log.
      */
-    private async persistHeals(
+    private async persistElements(
         used: Automation,
-        healed: ReadonlyMap<string, readonly Action[]>,
+        elements: ReadonlyMap<string, CachedElement>,
         appendLog: (entry: { type: string; [field: string]: unknown }) => void,
     ): Promise<void> {
-        const now = new Date().toISOString();
-        const patch = (steps: readonly Step[]): Step[] =>
-            steps.map((step) => {
-                const actions = healed.get(step.id);
-                return mapChildSteps(
-                    actions ? { ...step, actions: [...actions], healedAt: now } : step,
-                    patch,
-                );
-            });
         try {
             const { version: _v, createdAt: _c, updatedAt: _u, changeReason: _r, ...draft } = used;
             const saved = await this.deps.store.update(
-                { ...draft, steps: patch(used.steps) },
+                { ...draft, elements: { ...used.elements, ...Object.fromEntries(elements) } },
                 "healed",
                 used.version,
             );
             appendLog({
                 type: "healed-version",
                 version: saved.version,
-                steps: [...healed.keys()],
+                elements: [...elements.keys()],
             });
         } catch (error) {
             appendLog({

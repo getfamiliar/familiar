@@ -119,11 +119,11 @@ Settings of the optional `browser` plugin ([`plugins/browser/README.md`](../plug
 | `browser.memoryLimitMb` | `1024` | Memory limit per browser container. Needs the memory cgroup; on Raspberry Pi OS add `cgroup_enable=memory` to `/boot/firmware/cmdline.txt`, otherwise docker can't enforce it. |
 | `browser.runTimeoutSeconds` | `600` | Wall-clock limit of one run, from browser start to result (waiting for an approval or a code counts). |
 | `browser.recordingIdleMinutes` | `20` | A recording without input is closed after this long. |
-| `browser.outcomeTimeoutSeconds` | `10` | How long a step's expected outcome may take to appear. |
-| `browser.models.recorder` | `smart` | The chat agent that records and edits automations (plans every step, the heaviest reasoning). Any `model:` ref or `inference.aliases` key, like the other three. |
-| `browser.models.pilot` | `fast` | In runs: fills the parameters from the request and summarizes the result. |
-| `browser.models.executor` | `fast` | Every Stagehand call: finding elements, acting, reading data, healing, the control check. |
-| `browser.models.vision` | – | Reads extract steps marked `screenshot` (content only visible as an image). Without it the recorder refuses such steps; runs of existing ones send the screenshot to the executor (with a warning). |
+| `browser.outcomeTimeoutSeconds` | `10` | How long the `expect` check of a script call may take to hold. |
+| `browser.models.recorder` | `smart` | The chat agent that explores sites and writes and edits the automation scripts (the heaviest reasoning). Any `model:` ref or `inference.aliases` key, like the other three. |
+| `browser.models.pilot` | `fast` | In runs: fills the parameters from the request. |
+| `browser.models.executor` | `fast` | Every Stagehand call: finding elements, acting, reading data, healing; and the script's `pick`. |
+| `browser.models.vision` | – | Reads `extract(…, { screenshot: true })` (content only visible as an image). Without it the recorder refuses such reads; runs send the screenshot to the executor (with a warning). |
 | `browser.locale` | `de-DE` | Browser language (`--lang`, `Accept-Language`). |
 | `browser.width` / `browser.height` | `1440` / `900` | Window size. |
 | `browser.domSettleTimeoutMs` | `2000` | Longest wait for a quiet page before and after each Stagehand action. Pages with trackers or long polling never get quiet and pay the full wait on every action; raise it for slow sites whose content appears late. |

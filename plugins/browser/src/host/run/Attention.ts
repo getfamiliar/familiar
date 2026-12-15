@@ -1,5 +1,6 @@
-import type { Automation, Step } from "../store/Automation.js";
-import { allSteps } from "../store/Automation.js";
+import { LANGUAGE_API } from "../script/ScriptApi.js";
+import { checkScript, ScriptSyntaxError } from "../script/ScriptLanguage.js";
+import type { Automation } from "../store/Automation.js";
 import type { Attention } from "../web/Protocol.js";
 import type { RunRow } from "./RunStore.js";
 
@@ -14,22 +15,38 @@ export function attentionOf(latest: RunRow | undefined): Attention | undefined {
     if (latest === undefined || latest.status !== "failed") {
         return undefined;
     }
-    const failedStep = latest.result?.failedStep;
+    const failure = latest.result?.failure;
     return {
-        kind: failedStep?.accessExpired ? "access-expired" : "failed",
+        kind: failure?.accessExpired ? "access-expired" : "failed",
         since: latest.createdAt.toISOString(),
         runId: latest.id,
-        reason: failedStep?.reason ?? latest.error ?? "the run failed",
+        reason: failure?.reason ?? latest.error ?? "the run failed",
     };
 }
 
 /**
- * The access gate of an automation: the step that works only thanks to what
- * the user did by hand in direct control. A renewal checks the plan up to it.
+ * The access gate of an automation: the first call marked `gate: true`,
+ * which works only thanks to what the user did by hand in direct control.
+ * A renewal runs the script up to it.
  *
  * @param automation Automation.
- * @returns The first gate step, or undefined.
+ * @returns The line of the first gate, or undefined (none, or the script does not parse).
+ * @throws Errors other than a syntax error.
  */
-export function accessGateOf(automation: Pick<Automation, "steps">): Step | undefined {
-    return allSteps(automation.steps).find((step) => step.accessGate === true);
+export function accessGateLine(
+    automation: Pick<Automation, "script" | "parameters">,
+): number | undefined {
+    try {
+        const checked = checkScript(
+            automation.script,
+            LANGUAGE_API,
+            automation.parameters.map((parameter) => parameter.name),
+        );
+        return checked.gateLines[0];
+    } catch (error) {
+        if (error instanceof ScriptSyntaxError) {
+            return undefined;
+        }
+        throw error;
+    }
 }

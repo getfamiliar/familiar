@@ -128,9 +128,8 @@ export function ImportAutomationDialog({
                         <div className="flex flex-col gap-1 rounded-md bg-muted px-3 py-2 text-sm">
                             <p>{exported.description}</p>
                             <p className="text-muted-foreground">
-                                Starts at <span className="break-all">{exported.startUrl}</span> ·{" "}
-                                {exported.steps.length} top-level step
-                                {exported.steps.length === 1 ? "" : "s"}
+                                Starts at <span className="break-all">{exported.startUrl}</span> · a
+                                script of {exported.script.split("\n").length} lines
                             </p>
                             <p className="text-muted-foreground">
                                 Allowed domains: {exported.domains.join(", ") || "none"}

@@ -170,7 +170,7 @@ for i in 1 2 3; do
         --remote-allow-origins=chrome-extension://bfblecmobljdkdgcacaknjddhcajojcc \
         --enable-unsafe-extension-debugging \
         --disable-features=DisableLoadExtensionCommandLineSwitch,Translate,OptimizationHints,MediaRouter \
-        --load-extension=/opt/extensions/stagehand,/opt/extensions/consent-o-matic \
+        --load-extension=/opt/extensions/stagehand \
         --no-first-run --no-default-browser-check --password-store=basic --disable-dev-shm-usage \
         --disable-background-networking --disable-component-update \
         --window-size=1440,900 --use-angle=swiftshader --enable-unsafe-swiftshader \

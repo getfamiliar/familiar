@@ -110,329 +110,28 @@ export const WaitConditionSchema = StepConditionSchema.extend({
 });
 export type WaitCondition = z.infer<typeof WaitConditionSchema>;
 
-/** Most times a `repeat` step may do its action. */
-export const MAX_REPEATS = 50;
-
-/** Step types. */
-export const STEP_TYPES = [
-    "goto",
-    "act",
-    "extract",
-    "download",
-    "forEach",
-    "wait",
-    "userCode",
-    "branch",
-    "intervention",
-    "repeat",
-    "dialog",
-    "find",
-] as const;
-export type StepType = (typeof STEP_TYPES)[number];
-
-/** What a `find` step does to the element it found (Stagehand action methods). */
-export const FIND_METHODS = ["click", "fill", "selectOptionFromDropdown", "press"] as const;
-export type FindMethod = (typeof FIND_METHODS)[number];
-
-/** Whether a `find` method takes one argument (the text, the option, the key). */
-export function isFindMethodWithArgument(method: FindMethod): boolean {
-    return method !== "click";
-}
-
 /**
- * A `find` step's search: every run looks for the element again and then
- * does `method` on it — for elements a value of the run, the page's
- * content or a loop's entry decides.
+ * The element a fixed script target (`click("the Sign in button")`)
+ * found: replayed without a model in later runs. Key in
+ * `Automation.elements`: `<method>:<target>`.
  */
-export interface FindTarget {
-    /** What tells the element apart, the way the page shows it; %variables% for values. */
-    readonly query: string;
-    readonly method: FindMethod;
-    /** fill: the text, selectOptionFromDropdown: the option, press: the key; %variables% allowed. */
-    readonly arguments?: readonly string[];
+export const CachedElementSchema = z.object({
+    /** Absolute XPath (`xpath=…`), the fallback. */
+    selector: z.string().min(1),
+    /** Short CSS selector of the same element, tried first. */
+    css: z.string().optional(),
+    /** What the search said it found. */
+    description: z.string(),
     /**
-     * In a loop with rows: the element relative to the entry's row (the
-     * loop's `row`, `:scope` = the row itself). Tried before the search.
+     * The element's visible text when it was found: a replay refuses an
+     * element that now shows something else ("Sign out" where "Sign in"
+     * was). Absent with `textMayChange`.
      */
-    readonly inRow?: string;
-}
-
-/**
- * One way through a `branch` step. A run takes the first path whose `when`
- * holds; a path without `when` ("otherwise") may only be the last one.
- */
-export interface BranchPath {
-    /** Unique within its branch, e.g. `p1`. */
-    readonly id: string;
-    readonly when?: StepCondition;
-    /** What this path is for, e.g. "log in". */
-    readonly intent?: string;
-    /** Mandatory steps of this path (may be empty). */
-    readonly steps: readonly Step[];
-}
-
-/** A recorded step: the user's intent plus how it is carried out. */
-export interface Step {
-    readonly id: string;
-    /** The user's instruction, straightened (the "intent" strand). */
-    readonly intent: string;
-    readonly type: StepType;
-    /** `goto`: target URL (may contain `%variables%`). */
-    readonly url?: string;
-    /** `act` / `download` / `repeat`: concrete actions, replayed without LLM. */
-    readonly actions?: readonly Action[];
-    /** `extract`: instruction + JSON Schema of the result. */
-    readonly extract?: {
-        readonly instruction: string;
-        readonly schema: Record<string, unknown>;
-        readonly key: string;
-        /** Send a viewport screenshot along (content only visible as an image); goes to the vision model. */
-        readonly screenshot?: boolean;
-    };
-    /** `wait`: milliseconds. */
-    readonly waitMs?: number;
-    /** `userCode`: variable the user's one-time code is bound to. */
-    readonly codeVariable?: string;
-    /** `forEach`: iterate the array stored under `source` (an extract key), binding `item`. */
-    readonly forEach?: {
-        readonly source: string;
-        readonly as: string;
-        readonly steps: readonly Step[];
-        /** CSS selector of the list's rows; actions with `inRow` act in the item's row. */
-        readonly row?: string;
-        /**
-         * The list shrinks as items are done (e.g. only unread messages are
-         * listed): re-read it after every item and take the next one not done yet.
-         */
-        readonly refresh?: boolean;
-    };
-    /** `find`: the search for the element and what to do with it. */
-    readonly find?: FindTarget;
-    /** `branch`: the paths, checked in order; `expected` is their common end state. */
-    readonly paths?: readonly BranchPath[];
-    /** `intervention`: what the user is asked to do (e.g. approve in the banking app). */
-    readonly notice?: string;
-    /**
-     * `intervention`: the run goes on once this holds. `repeat`: the target
-     * state; may name `%parameters%` (`urlChanges` does not apply).
-     */
-    readonly until?: WaitCondition;
-    /**
-     * `repeat`: do `actions` again and again (e.g. "next week") until
-     * `until` holds — not at all when it holds already, at most
-     * `maxRepeats` times. `instruction` describes the action for healing.
-     */
-    readonly repeat?: { readonly instruction: string; readonly maxRepeats: number };
-    /**
-     * `dialog`: how to answer the native `confirm` / `prompt` the step
-     * before opened — OK or Cancel, and the text for a prompt.
-     */
-    readonly dialog?: { readonly accept: boolean; readonly promptText?: string };
-    readonly expected?: ExpectedOutcome;
-    /** Run only when this holds; skipped otherwise. */
-    readonly onlyIf?: StepCondition;
-    /** The user ticked "needs approval": ask before the actions run. */
-    readonly approval?: boolean;
-    /** Skip silently when the step can't be carried out (e.g. a banner that may not show). */
-    readonly optional?: boolean;
-    /**
-     * The step is reached only through what the user did by hand in direct
-     * control (captcha, login), kept in the browser profile. A run that fails
-     * here fails at once without healing: the user has to renew the access.
-     */
-    readonly accessGate?: boolean;
-    /** ISO time of the last heal that rewrote `actions`. */
-    readonly healedAt?: string | null;
-}
-
-export const StepSchema: z.ZodType<Step> = z.lazy(() =>
-    z
-        .object({
-            id: z.string().min(1).describe("Unique in the plan, e.g. s7."),
-            intent: z.string().min(1).describe("The instruction as a short, general imperative."),
-            type: z
-                .enum(STEP_TYPES)
-                .describe(
-                    "goto: url. act / download: actions (recorded, never invented) on an element that is the same in every run. find: find (a search every run does again, for an element a value, the page's content or a loop entry decides). extract: extract. forEach: forEach. wait: waitMs. userCode: codeVariable. branch: paths (+ expected = their common end state). intervention: notice + until. repeat: actions + repeat + until (the target state). dialog: dialog (answers the native confirm/prompt the step before opened).",
-                ),
-            url: z.string().optional().describe("goto: target URL; %variables% allowed."),
-            actions: z
-                .array(ActionSchema)
-                .optional()
-                .describe("act / download / repeat: the recorded actions."),
-            extract: z
-                .object({
-                    instruction: z.string().min(1),
-                    schema: z.record(z.string(), z.unknown()),
-                    key: z.string().min(1),
-                    screenshot: z
-                        .boolean()
-                        .optional()
-                        .describe(
-                            "Also send a screenshot of the viewport to the model, for content that exists only as an image (charts, scanned documents, canvas, numbers in graphics). Needs browser.models.vision.",
-                        ),
-                })
-                .optional(),
-            waitMs: z.number().int().min(0).max(120_000).optional().describe("wait: milliseconds."),
-            codeVariable: z
-                .string()
-                .regex(VARIABLE_NAME_PATTERN)
-                .optional()
-                .describe("userCode: the variable the user's one-time code is bound to."),
-            forEach: z
-                .object({
-                    source: z
-                        .string()
-                        .min(1)
-                        .describe("Key of the extract whose list is iterated."),
-                    as: z
-                        .string()
-                        .regex(VARIABLE_NAME_PATTERN)
-                        .describe("Entry variable: %as_field% per field."),
-                    steps: z.array(StepSchema).describe("Steps per entry."),
-                    row: z
-                        .string()
-                        .optional()
-                        .describe("Selector of the list's rows (set by begin_loop)."),
-                    refresh: z
-                        .boolean()
-                        .optional()
-                        .describe(
-                            "The list shrinks as entries are done: read it again after each.",
-                        ),
-                })
-                .optional(),
-            find: z
-                .object({
-                    query: z
-                        .string()
-                        .min(1)
-                        .describe(
-                            "What tells the element apart, the way the page shows it (never its position); %variables% for values of the run or the loop entry, e.g. 'the course tile starting at %start_time%', 'the song with the most plays'.",
-                        ),
-                    method: z.enum(FIND_METHODS).describe("What to do with the element found."),
-                    arguments: z
-                        .array(z.string())
-                        .max(1)
-                        .optional()
-                        .describe(
-                            "fill: the text, selectOptionFromDropdown: the option, press: the key; %variables% allowed. None for click.",
-                        ),
-                    inRow: z
-                        .string()
-                        .optional()
-                        .describe(
-                            "In a loop with rows: the element relative to the entry's row (set by the find tool; tried before the search).",
-                        ),
-                })
-                .superRefine((find, ctx) => {
-                    const count = find.arguments?.length ?? 0;
-                    if (isFindMethodWithArgument(find.method) && count !== 1) {
-                        ctx.addIssue({
-                            code: "custom",
-                            message: `${find.method} needs one argument`,
-                            path: ["arguments"],
-                        });
-                    }
-                    if (!isFindMethodWithArgument(find.method) && count > 0) {
-                        ctx.addIssue({
-                            code: "custom",
-                            message: "click takes no argument",
-                            path: ["arguments"],
-                        });
-                    }
-                })
-                .optional()
-                .describe(
-                    "find: the search every run does again, then the method on the element found. Set by the find tool; never by hand for a step that has actions.",
-                ),
-            paths: z
-                .array(
-                    z.object({
-                        id: z.string().min(1).describe("Unique in its branch, e.g. p1."),
-                        when: StepConditionSchema.optional().describe(
-                            "The page state this path starts from; none = otherwise (last path only).",
-                        ),
-                        intent: z.string().optional(),
-                        steps: z.array(StepSchema),
-                    }),
-                )
-                .min(1)
-                .superRefine((paths, ctx) => {
-                    paths.forEach((path, index) => {
-                        if (path.when === undefined && index < paths.length - 1) {
-                            ctx.addIssue({
-                                code: "custom",
-                                message: `path ${path.id} has no condition ("otherwise"), so it must be the last path`,
-                                path: [index, "when"],
-                            });
-                        }
-                    });
-                    const ids = paths.map((path) => path.id);
-                    if (new Set(ids).size !== ids.length) {
-                        ctx.addIssue({ code: "custom", message: "path ids must be unique" });
-                    }
-                })
-                .optional(),
-            notice: z.string().optional().describe("intervention: what the user has to do."),
-            until: WaitConditionSchema.optional().describe(
-                "intervention: the run goes on once this holds. repeat: the target state the actions are repeated until; %parameters% allowed (no urlChanges).",
-            ),
-            repeat: z
-                .object({
-                    instruction: z
-                        .string()
-                        .min(1)
-                        .describe(
-                            "The repeated action in words, e.g. 'click the next week arrow'.",
-                        ),
-                    maxRepeats: z
-                        .number()
-                        .int()
-                        .min(1)
-                        .max(MAX_REPEATS)
-                        .describe("Most times the action is done before the run fails."),
-                })
-                .optional()
-                .describe(
-                    "repeat: do the actions again until `until` holds (none when it already does). Set by the repeat tool.",
-                ),
-            dialog: z
-                .object({
-                    accept: z.boolean().describe("true = OK, false = Cancel."),
-                    promptText: z
-                        .string()
-                        .optional()
-                        .describe("Text typed into a prompt dialog; %variables% allowed."),
-                })
-                .optional()
-                .describe("dialog: the answer to the open confirm/prompt. Set by answer_dialog."),
-            expected: ExpectedOutcomeSchema.optional().describe(
-                "Checked after the step (branch: the common end state of its paths).",
-            ),
-            onlyIf: StepConditionSchema.optional().describe(
-                "The step runs only when this holds before it; skipped otherwise.",
-            ),
-            approval: z.boolean().optional().describe("Set by the user only."),
-            optional: z.boolean().optional().describe("Skip the step when it cannot be done."),
-            accessGate: z
-                .boolean()
-                .optional()
-                .describe(
-                    "The step works only thanks to what the user did by hand in direct control (captcha, login), kept in the browser profile. A run failing here needs the user to renew the access; it is not healed.",
-                ),
-            healedAt: z.string().nullable().optional().describe("Set by runs only."),
-        })
-        .superRefine((step, ctx) => {
-            if (step.type === "find" && step.find === undefined) {
-                ctx.addIssue({
-                    code: "custom",
-                    message: "a find step needs `find` (query and method)",
-                    path: ["find"],
-                });
-            }
-        }),
-);
+    text: z.string().optional(),
+    /** Set when a run replaced the element (healing). */
+    healedAt: z.string().optional(),
+});
+export type CachedElement = z.infer<typeof CachedElementSchema>;
 
 /** A small inline image: `data:image/<jpeg|png|webp>;base64,…`. */
 export const IMAGE_DATA_URL_PATTERN = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
@@ -448,12 +147,52 @@ export const AutomationSecretSchema = z.object({
 export type AutomationSecret = z.infer<typeof AutomationSecretSchema>;
 
 /** A value the caller's prompt supplies per run. */
+/** Kinds of parameter values: free text, a number, or one of fixed options. */
+export const PARAMETER_TYPES = ["text", "number", "choice"] as const;
+
 export const AutomationParameterSchema = z.object({
     name: z.string().regex(VARIABLE_NAME_PATTERN),
     description: z.string(),
     example: z.string().optional(),
+    /** Kind of value (absent: text). The run's model must fill it in this form. */
+    type: z.enum(PARAMETER_TYPES).optional(),
+    /** For `choice`: the values the script distinguishes. */
+    options: z.array(z.string()).optional(),
 });
 export type AutomationParameter = z.infer<typeof AutomationParameterSchema>;
+
+/**
+ * Bring a value into its parameter's form: a choice to its option's exact
+ * spelling, a number to its plain digits.
+ *
+ * @param parameter The parameter.
+ * @param value Value as given.
+ * @returns The value in its form, or a problem naming what is allowed.
+ */
+export function normalizeParameterValue(
+    parameter: AutomationParameter,
+    value: string,
+): { readonly value: string } | { readonly problem: string } {
+    const trimmed = value.trim();
+    if (parameter.type === "number") {
+        const number = Number(trimmed.replace(",", "."));
+        return Number.isFinite(number) && trimmed !== ""
+            ? { value: String(number) }
+            : { problem: `${parameter.name} must be a number, not "${value}"` };
+    }
+    if (parameter.type === "choice") {
+        const options = parameter.options ?? [];
+        const option = options.find(
+            (candidate) => candidate.toLowerCase() === trimmed.toLowerCase(),
+        );
+        return option !== undefined
+            ? { value: option }
+            : {
+                  problem: `${parameter.name} must be one of ${options.map((o) => `"${o}"`).join(", ")}, not "${value}"`,
+              };
+    }
+    return { value };
+}
 
 /**
  * The whole stored automation (`automation.json`). Unknown fields — here and
@@ -478,15 +217,17 @@ export const AutomationSchema = z.object({
     secrets: z.array(AutomationSecretSchema),
     /** Only privileged agent runs may start it. */
     requiresPrivileged: z.boolean(),
-    result: z.object({
-        /** Optional control check, verified against the page after the steps. */
-        check: z.string().optional(),
-    }),
-    steps: z.array(StepSchema),
+    /**
+     * The automation as a script (see script/ScriptLanguage.ts): checked
+     * and interpreted, never executed as JavaScript.
+     */
+    script: z.string(),
+    /** Elements the script's fixed targets found, by `<method>:<target>`. */
+    elements: z.record(z.string(), CachedElementSchema),
     createdAt: z.string(),
     updatedAt: z.string(),
     /** Why this version exists: recorded, edited in the UI, healed in a run, imported from an export. */
-    changeReason: z.enum(["recorded", "edited", "healed", "imported"]),
+    changeReason: z.enum(["recorded", "edited", "healed", "imported", "copied"]),
 });
 export type Automation = z.infer<typeof AutomationSchema>;
 
@@ -525,47 +266,4 @@ export function isHostAllowed(host: string, patterns: readonly string[]): boolea
         }
         return name === pattern;
     });
-}
-
-/**
- * The step lists nested in a step: a loop's body, each branch path's steps.
- *
- * @param step Step.
- * @returns Nested lists (empty for plain steps).
- */
-export function childStepLists(step: Step): readonly (readonly Step[])[] {
-    return [
-        ...(step.forEach ? [step.forEach.steps] : []),
-        ...(step.paths ?? []).map((path) => path.steps),
-    ];
-}
-
-/**
- * Copy a step with each nested step list (loop body, branch paths) mapped.
- *
- * @param step Step.
- * @param map Maps one nested list.
- * @returns The step with its nested lists replaced (the same step when it has none).
- */
-export function mapChildSteps(step: Step, map: (steps: readonly Step[]) => Step[]): Step {
-    if (step.forEach === undefined && step.paths === undefined) {
-        return step;
-    }
-    return {
-        ...step,
-        ...(step.forEach ? { forEach: { ...step.forEach, steps: map(step.forEach.steps) } } : {}),
-        ...(step.paths
-            ? { paths: step.paths.map((path) => ({ ...path, steps: map(path.steps) })) }
-            : {}),
-    };
-}
-
-/**
- * Flatten steps including nested loop bodies and branch paths.
- *
- * @param steps Top-level steps.
- * @returns All steps, depth first.
- */
-export function allSteps(steps: readonly Step[]): Step[] {
-    return steps.flatMap((step) => [step, ...childStepLists(step).flatMap(allSteps)]);
 }

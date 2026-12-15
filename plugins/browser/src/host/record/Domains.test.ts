@@ -3,11 +3,10 @@ import { describe, it } from "node:test";
 import { suggestDomains, visitedHosts } from "./Domains.js";
 
 describe("domain suggestions", () => {
-    it("keeps only allowed, non-infrastructure hosts", () => {
+    it("keeps only allowed hosts, without the browser's background traffic", () => {
         assert.deepEqual(
             visitedHosts([
                 { ts: "", kind: "connect", host: "portal.example.de", allowed: true },
-                { ts: "", kind: "connect", host: "raw.githubusercontent.com", allowed: true },
                 { ts: "", kind: "connect", host: "accounts.google.com", allowed: true },
                 { ts: "", kind: "connect", host: "10.0.0.1", allowed: false },
                 { ts: "", kind: "connect", host: "Portal.example.de", allowed: true },

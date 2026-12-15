@@ -136,7 +136,7 @@ jobs:
             hash_paths: mcp-runtime/pypi/Dockerfile
             build_args: ""
           # Browser runtime of the browser plugin (Chromium + Xvfb + the
-          # Stagehand engine extension + Consent-O-Matic). Own build context;
+          # Stagehand engine extension). Own build context;
           # the extension is staged from the exact Stagehand version the
           # plugin pins (fingerprint check), hence package.json in the hash.
           - image: familiar-browser

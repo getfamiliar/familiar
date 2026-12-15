@@ -83,9 +83,8 @@ function buildRunTool(deps: BrowserToolsDeps): PluginTool<RunArgs, object | Tool
         description:
             "Run a recorded browser automation (see browser_list_automations) and wait for its result. `prompt` is your request " +
             'in plain words: it fills the automation\'s parameters (e.g. "invoices for October 2026") and the result answers it. ' +
-            "The result is a markdown answer, plus the raw extracted data when the automation reads something, the files it " +
-            "downloaded (saved to this event's scratch folder) and the outcome of its control check when it has one. Runs take seconds to minutes. If the automation needs " +
-            "the user (a step they marked for approval, a 2FA code), the run waits for them. Never pass secrets in the prompt: " +
+            "The result is the automation's answer text plus the files it downloaded (saved to this event's scratch folder). " +
+            "Runs take seconds to minutes. If the automation needs the user (an action marked for approval, a 2FA code), the run waits for them. Never pass secrets in the prompt: " +
             "logins come from the secret store.",
         inputSchema: {
             type: "object",
@@ -148,16 +147,16 @@ function buildRunTool(deps: BrowserToolsDeps): PluginTool<RunArgs, object | Tool
                 );
             }
             if (run.status === "failed") {
-                const step = run.result?.failedStep;
-                if (step?.accessExpired) {
+                const failure = run.result?.failure;
+                if (failure?.accessExpired) {
                     throw new ToolError(
                         "BrowserAccessExpired",
-                        `The automation "${run.automationId}" no longer gets past "${step.intent}": the access the user once unlocked by hand (captcha or login in the browser) has expired. Do not run it again until the user renewed it — tell the user to open the Browser page of the web UI, choose "${run.automationId}" and click "Renew access".`,
+                        `The automation "${run.automationId}" no longer gets past its login (${failure.reason}): the access the user once unlocked by hand (captcha or login in the browser) has expired. Do not run it again until the user renewed it — tell the user to open the Browser page of the web UI, choose "${run.automationId}" and click "Renew access".`,
                     );
                 }
                 throw new ToolError(
                     "BrowserAutomationFailed",
-                    `${run.error ?? "The run failed."}${step ? ` (step ${step.stepId}: ${step.intent})` : ""} The user can inspect the run on the Browser page of the web UI.`,
+                    `${run.error ?? "The run failed."} The user can inspect the run on the Browser page of the web UI.`,
                 );
             }
             if (run.status !== "succeeded" || !run.result) {
@@ -168,7 +167,6 @@ function buildRunTool(deps: BrowserToolsDeps): PluginTool<RunArgs, object | Tool
                 async () => ({
                     automation: run.automationId,
                     answer: result.summary,
-                    ...(result.data ? { data: result.data } : {}),
                     ...(result.files
                         ? {
                               files: result.files.map((file) => ({
@@ -178,10 +176,9 @@ function buildRunTool(deps: BrowserToolsDeps): PluginTool<RunArgs, object | Tool
                               })),
                           }
                         : {}),
-                    ...(result.check ? { controlCheck: result.check } : {}),
-                    ...(result.healedSteps
+                    ...(result.healed
                         ? {
-                              note: "Some steps had changed on the site and were repaired automatically.",
+                              note: "Some elements had changed on the site and were found again automatically.",
                           }
                         : {}),
                 }),

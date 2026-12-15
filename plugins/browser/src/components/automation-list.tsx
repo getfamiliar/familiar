@@ -188,7 +188,7 @@ export function AutomationList({
                                 </p>
                                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                                     <span>
-                                        {a.stepCount} steps · v{a.version}
+                                        {a.lineCount} lines · v{a.version}
                                     </span>
                                     {a.changeReason === "healed" && (
                                         <Badge tone="warn">self-healed</Badge>

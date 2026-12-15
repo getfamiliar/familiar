@@ -53,16 +53,8 @@ describe("forgetUnsavedAutomation", () => {
             parameters: [],
             secrets: [],
             requiresPrivileged: false,
-            result: {},
-            steps: [
-                {
-                    id: "s1",
-                    intent: "open the balance",
-                    type: "goto",
-                    url: "https://portal.example.com/balance",
-                    expected: { visibleText: "Balance" },
-                },
-            ],
+            script: 'open("https://portal.example.com/balance", { expect: { text: "Balance" } });\nreturn "ok";',
+            elements: {},
         });
         mkdirSync(store.profileDir("portal"), { recursive: true });
         const { ctx, stored } = fakeContext(["browser/portal/password"]);

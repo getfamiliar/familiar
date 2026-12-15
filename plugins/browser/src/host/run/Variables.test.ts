@@ -1,7 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import {
-    conditionWithValues,
     decodeBase32,
     parseTotpSecret,
     referencedVariables,
@@ -50,43 +49,5 @@ describe("variables", () => {
 
     it("lists referenced names", () => {
         assert.deepEqual(referencedVariables("%a% and %b% and %a%"), ["a", "b"]);
-    });
-});
-
-describe("conditionWithValues", () => {
-    const values = { start_time: { value: "08:30" }, host: { value: "a.b" } };
-
-    it("inserts values as text and regex-escaped in urlMatches", () => {
-        assert.deepEqual(
-            conditionWithValues(
-                {
-                    visibleText: "Kurs um %start_time% Uhr",
-                    absentText: "%start_time% voll",
-                    urlMatches: "%host%/course",
-                    downloads: 1,
-                },
-                values,
-            ),
-            {
-                visibleText: "Kurs um 08:30 Uhr",
-                absentText: "08:30 voll",
-                urlMatches: "a\\.b/course",
-                downloads: 1,
-            },
-        );
-    });
-
-    it("leaves checks without variables and undefined alone", () => {
-        assert.deepEqual(conditionWithValues({ visibleText: "Gebucht" }, values), {
-            visibleText: "Gebucht",
-        });
-        assert.equal(conditionWithValues(undefined, values), undefined);
-    });
-
-    it("refuses a variable without a value (e.g. a secret left out)", () => {
-        assert.throws(
-            () => conditionWithValues({ visibleText: "Hallo %username%" }, values),
-            /%username%/,
-        );
     });
 });

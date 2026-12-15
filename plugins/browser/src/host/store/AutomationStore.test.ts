@@ -23,23 +23,14 @@ function draft(id = "rechnungen"): AutomationDraft {
         parameters: [{ name: "month", description: "billing month", example: "2026-10" }],
         secrets: [{ variable: "password", kind: "password", secret: `browser/${id}/password` }],
         requiresPrivileged: false,
-        result: {},
-        steps: [
-            {
-                id: "s1",
-                intent: "log in",
-                type: "act",
-                actions: [
-                    {
-                        selector: "xpath=/html/body/input",
-                        description: "password",
-                        method: "fill",
-                        arguments: ["%password%"],
-                    },
-                ],
-                expected: { visibleText: "Logout" },
+        script: 'click("the Anmelden button", { expect: { text: "Logout" } });\nreturn "ok";',
+        elements: {
+            "click:the Anmelden button": {
+                selector: "xpath=/html/body/button",
+                description: "Anmelden button",
+                text: "Anmelden",
             },
-        ],
+        },
     };
 }
 
@@ -100,14 +91,15 @@ describe("AutomationStore", () => {
         const json = JSON.parse(await fs.readFile(file, "utf8"));
         json.kind = "download";
         json.futureField = { anything: true };
-        json.result.extractSchema = { type: "object" };
-        json.steps[0].futureStepField = 42;
-        json.steps[0].actions[0].futureActionField = "x";
+        json.elements["click:the Anmelden button"].futureElementField = 42;
         writeFileSync(file, JSON.stringify(json));
         const loaded = await s.get("rechnungen");
         assert.equal(loaded.description, "Download invoices");
         assert.equal("kind" in loaded, false);
-        assert.deepEqual(loaded.result, {});
+        assert.equal(
+            "futureElementField" in (loaded.elements["click:the Anmelden button"] ?? {}),
+            false,
+        );
     });
 
     it("loads a broken preview image as absent", async () => {
@@ -126,6 +118,45 @@ describe("AutomationStore", () => {
     it("validates on write", async () => {
         const { store: s } = store();
         await assert.rejects(s.create({ ...draft(), startUrl: "not a url" }));
+    });
+});
+
+describe("copying", () => {
+    it("copies the current version, cache and profile under the new id with its own secret names", async () => {
+        const { store: automations } = store();
+        await automations.create(draft());
+        await automations.update(draft(), "edited", 1);
+        const profile = automations.profileDir("rechnungen");
+        await fs.mkdir(path.join(profile, "Default"), { recursive: true });
+        await fs.writeFile(path.join(profile, "Default", "Cookies"), "cookie-db");
+        await fs.writeFile(path.join(profile, "SingletonLock"), "host-1");
+        const copy = await automations.copy("rechnungen", "rechnungen-2");
+        assert.equal(copy.id, "rechnungen-2");
+        assert.equal(copy.version, 1);
+        assert.equal(copy.changeReason, "copied");
+        assert.equal(copy.script, draft().script);
+        assert.deepEqual(copy.elements, draft().elements);
+        assert.equal(copy.secrets[0]?.secret, "browser/rechnungen-2/password");
+        const copiedProfile = automations.profileDir("rechnungen-2");
+        assert.equal(
+            await fs.readFile(path.join(copiedProfile, "Default", "Cookies"), "utf8"),
+            "cookie-db",
+        );
+        await assert.rejects(fs.access(path.join(copiedProfile, "SingletonLock")));
+        assert.equal((await automations.history("rechnungen-2")).length, 1);
+        assert.equal(
+            (await automations.get("rechnungen")).secrets[0]?.secret,
+            "browser/rechnungen/password",
+        );
+    });
+
+    it("refuses a taken id and leaves nothing behind for a missing source", async () => {
+        const { store: automations, root } = store();
+        await automations.create(draft());
+        await automations.create(draft("other"));
+        await assert.rejects(automations.copy("rechnungen", "other"), AutomationExistsError);
+        await assert.rejects(automations.copy("missing", "fresh"), AutomationNotFoundError);
+        await assert.rejects(fs.access(path.join(root, "fresh")));
     });
 });
 

@@ -82,6 +82,26 @@ export interface BrowserDriver {
 /** How long a function run in the page may take. */
 export const EVALUATE_TIMEOUT_MS = 15_000;
 
+/** How often a long Stagehand call checks that its page still answers. */
+export const FREEZE_CHECK_MS = 20_000;
+
+/** How long the page may take to answer that check. */
+const LIVENESS_TIMEOUT_MS = 10_000;
+
+/**
+ * The page's tab stopped answering (its renderer froze: no script, no
+ * DevTools command ran any more) and was reloaded to get it back.
+ */
+export class PageFrozenError extends Error {
+    override readonly name = "PageFrozenError";
+
+    constructor() {
+        super(
+            "The page stopped responding (its tab froze) and was reloaded. Check where it is now (read_page) and repeat what was interrupted.",
+        );
+    }
+}
+
 /** A call that did not settle before its deadline. */
 export class DeadlineError extends Error {
     override readonly name = "DeadlineError";
@@ -146,6 +166,8 @@ export class StagehandDriver implements BrowserDriver {
     private stagehand: Stagehand | undefined;
     private healing = false;
     private page: Page | undefined;
+    /** Tab opened for the start page, also when opening it failed. */
+    private startTabId: string | undefined;
     /**
      * Serializes {@link ready}: calls that overlap (the live view asking
      * for the tab while the runner starts its first step) would otherwise
@@ -290,12 +312,59 @@ export class StagehandDriver implements BrowserDriver {
             }
         }
         if (this.page === undefined) {
-            this.page = await this.stagehand.browser.context.newPage(this.startUrl);
-            this.onDiagnostic?.(
-                `browser driver: opened tab ${this.page.pageId} for the automation`,
-            );
+            this.page = await this.openStartTab(this.stagehand);
         }
         return { stagehand: this.stagehand, page: this.page };
+    }
+
+    /**
+     * Open the automation's tab on the start page — once. When Stagehand
+     * fails while opening it (its engine did not come up in the page), the
+     * tab stays open: the next attempt takes that tab over instead of
+     * opening one more, so failed attempts do not pile up tabs.
+     *
+     * @param stagehand Stagehand instance.
+     * @returns The tab.
+     * @throws The opening error, when no tab could be taken over.
+     */
+    private async openStartTab(stagehand: Stagehand): Promise<Page> {
+        const context = stagehand.browser.context;
+        if (this.startTabId !== undefined) {
+            const pages = await context.pages();
+            const opened = pages.find((page) => page.pageId === this.startTabId);
+            if (opened !== undefined) {
+                this.onDiagnostic?.(
+                    `browser driver: took over tab ${opened.pageId}, which an earlier attempt opened`,
+                );
+                return opened;
+            }
+        }
+        const before = new Set((await context.pages()).map((page) => page.pageId));
+        try {
+            const page = await context.newPage(this.startUrl);
+            this.startTabId = page.pageId;
+            this.onDiagnostic?.(`browser driver: opened tab ${page.pageId} for the automation`);
+            return page;
+        } catch (error) {
+            const added = (await context.pages().catch(() => [])).find(
+                (page) => !before.has(page.pageId),
+            );
+            this.startTabId = added?.pageId;
+            this.onDiagnostic?.(
+                `browser driver: opening the start page ${this.startUrl} failed${added ? ` (tab ${added.pageId} stays and is taken over next time)` : ""}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            throw error;
+        }
+    }
+
+    /**
+     * CDP target id of the automation's tab, without opening it (for a
+     * viewer, which must not open tabs itself).
+     *
+     * @returns Target id, or undefined before the tab exists.
+     */
+    currentTargetId(): string | undefined {
+        return this.page?.pageId ?? this.startTabId;
     }
 
     /**
@@ -338,6 +407,104 @@ export class StagehandDriver implements BrowserDriver {
         const completeStarted = Date.now();
         while (this.pendingDownloads.size > 0 && Date.now() - completeStarted < completeMs) {
             await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+    }
+
+    /** How often a long Stagehand call checks its page (tests shorten it). */
+    freezeCheckMs = FREEZE_CHECK_MS;
+
+    /** How long the page may take to answer that check (tests shorten it). */
+    livenessTimeoutMs = LIVENESS_TIMEOUT_MS;
+
+    /**
+     * Wait for a Stagehand call, checking every {@link FREEZE_CHECK_MS}
+     * that its page still answers: a frozen tab never lets the call end.
+     *
+     * @param call The running call.
+     * @returns Its result.
+     * @throws {PageFrozenError} When the page froze (it was reloaded).
+     * @throws The call's own error.
+     */
+    private async watchForFreeze<T>(call: Promise<T>): Promise<T> {
+        const settled = call.then(
+            (value) => ({ value }),
+            (error: unknown) => ({ error }),
+        );
+        for (;;) {
+            let timer: NodeJS.Timeout | undefined;
+            const tick = new Promise<"tick">((resolve) => {
+                timer = setTimeout(() => resolve("tick"), this.freezeCheckMs);
+            });
+            const outcome = await Promise.race([settled, tick]);
+            clearTimeout(timer);
+            if (outcome !== "tick") {
+                if ("error" in outcome) {
+                    throw outcome.error;
+                }
+                return outcome.value;
+            }
+            if (await this.reloadIfFrozen()) {
+                throw new PageFrozenError();
+            }
+        }
+    }
+
+    /**
+     * Ask the tab for a trivial value over a DevTools session of our own;
+     * reload it when it does not answer. A reload revives a frozen tab, and
+     * the calls hanging on it then end.
+     *
+     * @returns Whether the tab was frozen (and reloaded).
+     */
+    private async reloadIfFrozen(): Promise<boolean> {
+        const targetId = this.page?.pageId;
+        if (targetId === undefined) {
+            return false;
+        }
+        let sessionId: string | undefined;
+        try {
+            ({ sessionId } = await withDeadline(
+                this.cdp.send<{ sessionId: string }>("Target.attachToTarget", {
+                    targetId,
+                    flatten: true,
+                }),
+                this.livenessTimeoutMs,
+                "attaching to the tab did not answer",
+            ));
+            const isAnswering = await withDeadline(
+                this.cdp.send("Runtime.evaluate", { expression: "1" }, sessionId),
+                this.livenessTimeoutMs,
+                "the tab did not answer",
+            ).then(
+                () => true,
+                (error: unknown) => {
+                    if (error instanceof DeadlineError) {
+                        return false;
+                    }
+                    throw error;
+                },
+            );
+            if (isAnswering) {
+                return false;
+            }
+            await this.reportTabs(
+                `the tab did not answer within ${this.livenessTimeoutMs / 1000} s (frozen); reloading it`,
+            );
+            await withDeadline(
+                this.cdp.send("Page.reload", {}, sessionId),
+                this.livenessTimeoutMs * 2,
+                "reloading the frozen tab did not answer",
+            );
+            return true;
+        } catch (error) {
+            this.onDiagnostic?.(
+                `browser driver: checking whether tab ${targetId} froze failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            return false;
+        } finally {
+            if (sessionId !== undefined) {
+                this.cdp.send("Target.detachFromTarget", { sessionId }).catch(() => undefined);
+            }
         }
     }
 
@@ -441,6 +608,9 @@ export class StagehandDriver implements BrowserDriver {
                 await this.reportTabs(
                     `a function in the page did not answer within ${EVALUATE_TIMEOUT_MS / 1000} s`,
                 );
+                if (await this.reloadIfFrozen()) {
+                    throw new PageFrozenError();
+                }
             }
             throw error;
         });
@@ -623,7 +793,7 @@ export class StagehandDriver implements BrowserDriver {
     private async withFrameRetry<T>(operation: () => Promise<T>): Promise<T> {
         for (let attempt = 1; ; attempt++) {
             try {
-                return await operation();
+                return await this.watchForFreeze(operation());
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error);
                 if (attempt >= FRAME_SWAP_ATTEMPTS || !isFrameSwapError(message)) {

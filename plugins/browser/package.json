@@ -16,6 +16,7 @@
         "image",
         "!image/.build",
         "workspace-template",
+        "prompts",
         "README.md"
     ],
     "engines": {
@@ -34,6 +35,7 @@
     "dependencies": {
         "@browserbasehq/stagehand": "4.5.0",
         "@getfamiliar/shared": "*",
+        "acorn": "^8.19.2",
         "ai": "^7.0.163",
         "hono": "^4.13.23",
         "sharp": "^0.35.6",

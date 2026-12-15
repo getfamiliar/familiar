@@ -155,6 +155,11 @@ export interface OcclusionCheck {
     readonly occluded: boolean;
     /** Short description of what covers it. */
     readonly coveredBy?: string;
+    /**
+     * Visible text of the popup or layer that covers it (a modal saying
+     * "Not enough credit … OK"), clipped; absent when it shows none.
+     */
+    readonly coveredText?: string;
 }
 
 /**
@@ -201,12 +206,105 @@ export async function checkOcclusion(
             if (hit === null || hit === target || target.contains(hit) || hit.contains(target)) {
                 return { occluded: false };
             }
+            // A styled checkbox or radio: the visible box (a span in the same
+            // label) lies over the hidden input — clicking it reaches the input.
+            const ownLabels = [
+                ...("labels" in target && target.labels
+                    ? Array.from(target.labels as NodeListOf<HTMLLabelElement>)
+                    : []),
+                ...(target.closest("label") ? [target.closest("label") as HTMLLabelElement] : []),
+            ];
+            const hitLabel = hit.closest("label");
+            if (
+                ownLabels.some((label) => label.contains(hit)) ||
+                (hitLabel !== null && hitLabel.control === target)
+            ) {
+                return { occluded: false };
+            }
+            // Or the visible box is a textless sibling next to the hidden
+            // input (`<input><span class="checkbox"></span><label>…`): it
+            // sits in the input's own wrapper and is no control of its own.
+            const isToggle =
+                target instanceof HTMLInputElement &&
+                (target.type === "checkbox" || target.type === "radio");
+            const hitText = hit instanceof HTMLElement ? hit.innerText.trim() : "";
+            const isHitControl =
+                hit.closest(
+                    'a, button, input, select, textarea, [role="button"], [role="link"]',
+                ) !== null;
+            if (isToggle && hitText === "" && !isHitControl) {
+                const wrapper = target.parentElement;
+                if (
+                    wrapper !== null &&
+                    (wrapper.contains(hit) || wrapper.parentElement?.contains(hit) === true)
+                ) {
+                    return { occluded: false };
+                }
+            }
             const label = `${hit.tagName.toLowerCase()}${hit.id ? `#${hit.id}` : ""}${
                 typeof hit.className === "string" && hit.className
                     ? `.${hit.className.split(/\s+/)[0]}`
                     : ""
             }`;
-            return { occluded: true, coveredBy: label };
+            // The text of what covers it: the covering element's own, else
+            // that of the fixed layer or dialog around it, else (a textless
+            // backdrop) that of an open dialog elsewhere on the page.
+            let coveredText = (hit instanceof HTMLElement ? hit.innerText : "")
+                .replace(/\s+/g, " ")
+                .trim();
+            // A layer that also holds the target is the target's own (the
+            // login box around a field), not what covers it: the walk stops there.
+            for (
+                let node: Element | null = hit.parentElement;
+                node !== null &&
+                node !== document.body &&
+                coveredText === "" &&
+                !node.contains(target);
+                node = node.parentElement
+            ) {
+                if (
+                    getComputedStyle(node).position === "fixed" ||
+                    node.getAttribute("role") === "dialog" ||
+                    node.getAttribute("aria-modal") === "true"
+                ) {
+                    coveredText = (node instanceof HTMLElement ? node.innerText : "")
+                        .replace(/\s+/g, " ")
+                        .trim();
+                }
+            }
+            if (coveredText === "") {
+                for (const dialog of Array.from(
+                    document.querySelectorAll(
+                        '[role="dialog"], [aria-modal="true"], dialog[open], .modal, .bootbox',
+                    ),
+                )) {
+                    const box = dialog.getBoundingClientRect();
+                    const text = (dialog instanceof HTMLElement ? dialog.innerText : "")
+                        .replace(/\s+/g, " ")
+                        .trim();
+                    if (
+                        box.width > 0 &&
+                        box.height > 0 &&
+                        text !== "" &&
+                        !dialog.contains(target)
+                    ) {
+                        coveredText = text;
+                        break;
+                    }
+                }
+            }
+            return {
+                occluded: true,
+                coveredBy: label,
+                ...(coveredText === ""
+                    ? {}
+                    : {
+                          coveredText:
+                              coveredText.length > 160
+                                  ? `${coveredText.slice(0, 160)}…`
+                                  : coveredText,
+                      }),
+            };
         }, xpath);
     } catch {
         return { occluded: false };

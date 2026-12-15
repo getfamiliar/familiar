@@ -6,7 +6,6 @@ import { describe, it } from "node:test";
 import type { HostContext } from "@getfamiliar/shared";
 import type { BrowserPool } from "../run/BrowserPool.js";
 import type { RunStore } from "../run/RunStore.js";
-import type { Step } from "../store/Automation.js";
 import { parseExport, toExport } from "../store/AutomationExport.js";
 import { type AutomationDraft, AutomationStore } from "../store/AutomationStore.js";
 import type { PendingInput } from "../web/Protocol.js";
@@ -22,26 +21,16 @@ const DRAFT: AutomationDraft = {
     parameters: [{ name: "month", description: "billing month", example: "2026-10" }],
     secrets: [{ variable: "password", kind: "password", secret: "browser/portal/password" }],
     requiresPrivileged: false,
-    result: {},
-    steps: [
-        {
-            id: "s1",
-            intent: "open the balance",
-            type: "goto",
-            url: "https://portal.example.com/balance",
-            expected: { visibleText: "Balance" },
-        },
-    ],
+    script: 'open("https://portal.example.com/balance", { expect: { text: "Balance" } });\nreturn "ok";',
+    elements: {},
 };
 
 /** Private parts of a recording a test drives directly (no browser runs). */
 interface RecordingInternals {
     status: string;
-    steps: Step[];
+    script: string;
     pendingInput: PendingInput | undefined;
     resolveInput: ((value: string | null) => void) | undefined;
-    isAccessGatePending: boolean;
-    record(step: Omit<Step, "id">): string;
 }
 
 /**
@@ -123,7 +112,7 @@ async function enterPassword(recording: Recording, value: string): Promise<void>
 }
 
 describe("editing a saved automation", () => {
-    it("loads the saved plan and refuses a second edit", async () => {
+    it("loads the saved script and refuses a second edit", async () => {
         const { deps, store } = fakeDeps({ "browser/portal/password": "old" });
         await store.create(DRAFT);
         const service = new RecordingService(deps);
@@ -131,7 +120,7 @@ describe("editing a saved automation", () => {
         const recording = await service.edit("portal");
 
         const state = recording.state();
-        assert.deepEqual(state.steps, DRAFT.steps);
+        assert.equal(state.script, DRAFT.script);
         assert.equal(state.editing?.version, 1);
         assert.equal(state.editing?.hasChanges, false);
         await assert.rejects(service.edit("portal"), RecordingRequestError);
@@ -150,7 +139,7 @@ describe("editing a saved automation", () => {
         mkdirSync(profile, { recursive: true });
         writeFileSync(path.join(profile, "Cookies"), "session");
         const recording = await new RecordingService(deps).edit("portal");
-        internals(recording).steps.splice(0);
+        internals(recording).script = "";
         await enterPassword(recording, "new");
 
         await recording.discard();
@@ -166,7 +155,7 @@ describe("editing a saved automation", () => {
         const recording = await new RecordingService(deps).edit("portal");
         const inner = internals(recording);
         inner.status = "ready";
-        inner.steps[0] = { ...DRAFT.steps[0], intent: "open the account balance" } as Step;
+        inner.script = DRAFT.script.replace('"ok"', '"Balance read"');
         await enterPassword(recording, "new");
         assert.equal(secrets.get("browser/portal/password"), "old");
         inner.status = "ready";
@@ -179,7 +168,7 @@ describe("editing a saved automation", () => {
 
         assert.equal(saved.version, 2);
         assert.equal(saved.changeReason, "edited");
-        assert.equal(saved.steps[0]?.intent, "open the account balance");
+        assert.match(saved.script, /Balance read/);
         assert.equal(secrets.get("browser/portal/password"), "new");
     });
 
@@ -197,7 +186,7 @@ describe("editing a saved automation", () => {
 
         await assert.rejects(recording.save(form), /Nothing was changed/);
 
-        inner.steps[0] = { ...DRAFT.steps[0], intent: "changed" } as Step;
+        inner.script = DRAFT.script.replace('"ok"', '"changed"');
         await store.update({ ...DRAFT, description: "edited on the detail page" }, "edited", 1);
         await assert.rejects(recording.save(form), /changed meanwhile/);
         assert.equal((await store.get("portal")).description, "edited on the detail page");
@@ -208,16 +197,16 @@ describe("editing a saved automation", () => {
 describe("renewing the access of a saved automation", () => {
     const GATED: AutomationDraft = {
         ...DRAFT,
-        steps: [{ ...(DRAFT.steps[0] as Step), accessGate: true }],
+        script: DRAFT.script.replace("{ expect:", "{ gate: true, expect:"),
     };
 
     it("refuses an automation without access gate", async () => {
         const { deps, store } = fakeDeps({});
         await store.create(DRAFT);
-        await assert.rejects(new RecordingService(deps).renew("portal"), /no step that depends/);
+        await assert.rejects(new RecordingService(deps).renew("portal"), /marks no call/);
     });
 
-    it("offers direct control despite the loaded plan, takes no chat, keeps everything on cancel", async () => {
+    it("offers direct control despite the loaded script, takes no chat, keeps everything on cancel", async () => {
         const { deps, store, secrets } = fakeDeps({ "browser/portal/password": "old" });
         await store.create(GATED);
         mkdirSync(store.profileDir("portal"), { recursive: true });
@@ -246,7 +235,7 @@ describe("renewing the access of a saved automation", () => {
 describe("importing an exported automation", () => {
     const GATED: AutomationDraft = {
         ...DRAFT,
-        steps: [{ ...(DRAFT.steps[0] as Step), accessGate: true }],
+        script: DRAFT.script.replace("{ expect:", "{ gate: true, expect:"),
     };
 
     /**
@@ -280,7 +269,7 @@ describe("importing an exported automation", () => {
         );
     });
 
-    it("offers direct control despite the plan and can be saved right away", async () => {
+    it("offers direct control despite the script and can be saved right away", async () => {
         const { deps } = fakeDeps({});
         const recording = await new RecordingService(deps).importAutomation("billing", exported());
         internals(recording).status = "ready";
@@ -289,7 +278,7 @@ describe("importing an exported automation", () => {
         assert.equal(state.purpose, "import");
         assert.equal(state.directControl.available, true);
         assert.equal(state.editing?.hasChanges, true);
-        assert.deepEqual(state.steps, GATED.steps);
+        assert.equal(state.script, GATED.script);
         await recording.discard();
     });
 
@@ -313,7 +302,7 @@ describe("importing an exported automation", () => {
         assert.equal(saved.changeReason, "imported");
         assert.equal(saved.secrets[0]?.secret, "browser/billing/password");
         assert.equal(secrets.get("browser/billing/password"), "typed");
-        assert.equal((await store.get("billing")).steps[0]?.accessGate, true);
+        assert.equal((await store.get("billing")).script, GATED.script);
     });
 
     it("leaves nothing behind when discarded", async () => {
@@ -331,24 +320,35 @@ describe("importing an exported automation", () => {
     });
 });
 
-describe("marking the access gate while recording", () => {
-    it("marks the first mandatory top-level step after direct control ended on the start page", async () => {
-        const { deps } = fakeDeps({});
-        const recording = await new RecordingService(deps).begin({
-            automationId: "fresh",
-            startUrl: "https://portal.example.com/",
-        });
-        const inner = internals(recording);
-        inner.isAccessGatePending = true;
-
-        inner.record({ intent: "reject cookies", type: "act", optional: true });
-        inner.record({ intent: "open the balance", type: "act" });
-        inner.record({ intent: "read the balance", type: "act" });
-
-        assert.deepEqual(
-            inner.steps.map((step) => step.accessGate === true),
-            [false, true, false],
-        );
-        await recording.discard();
+describe("finishing an edit", () => {
+    it("asks once to check the saved description, then passes; a new one passes at once", async () => {
+        const { deps, store } = fakeDeps({ "browser/portal/password": "old" });
+        await store.create(DRAFT);
+        const service = new RecordingService(deps);
+        const recording = await service.edit("portal");
+        const inner = recording as unknown as {
+            scriptVersion: number;
+            lastFullRun: { version: number; result: string; files: [] } | undefined;
+            finish(description: string): Promise<Record<string, unknown>>;
+            hasRemindedDescription: boolean;
+            result: unknown;
+            status: string;
+            parameters: unknown[];
+        };
+        // The fixture's month parameter is not read by its script.
+        inner.parameters.length = 0;
+        inner.lastFullRun = { version: inner.scriptVersion, result: "ok", files: [] };
+        const first = await inner.finish("Reads the balance");
+        assert.equal(first.ok, false);
+        assert.match(String(first.message), /saved description unchanged: "Reads the balance"/);
+        const second = await inner.finish("Reads the balance");
+        assert.notEqual(second.ok, false);
+        inner.hasRemindedDescription = false;
+        inner.result = undefined;
+        inner.status = "ready";
+        const updated = await inner.finish("Reads the balance of a month");
+        assert.notEqual(updated.ok, false);
+        assert.equal(recording.state().result?.description, "Reads the balance of a month");
+        await service.closeAll();
     });
 });

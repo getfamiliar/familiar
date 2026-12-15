@@ -1,11 +1,11 @@
 import type { HostContext } from "@getfamiliar/shared";
-import type { Automation, Step } from "../store/Automation.js";
+import type { ScriptHooks, UserDecision } from "../script/ScriptRunner.js";
+import type { Automation } from "../store/Automation.js";
 import type { RunHookFactory } from "./BrowserRunService.js";
-import type { RunHooks, StepApproval } from "./Runner.js";
 import type { RunRow } from "./RunStore.js";
 
 /**
- * Run hooks on the platform: steps the user ticked go through the
+ * Run hooks on the platform: actions marked `approval` go through the
  * approval gate (`ctx.approvals.request`), one-time codes through the
  * protected inputs of web chat / cli-chat (`ctx.secretInput.requestValue`),
  * and things the user must do outside the browser (approve a login in an
@@ -21,28 +21,21 @@ export function platformHooks(ctx: HostContext): RunHookFactory {
         run: RunRow,
         automation: Automation,
         signal: AbortSignal,
-    ): Omit<RunHooks, "onEvent"> => {
+    ): Omit<ScriptHooks, "onEvent"> => {
         const origin = run.eventId;
         if (origin === null) {
             return {};
         }
         return {
-            approve: async (step: Step): Promise<StepApproval> => {
+            approve: async (action: string): Promise<UserDecision> => {
                 const outcome = await ctx.approvals.request({
                     originEventId: origin,
                     ...(run.agentrunId ? { agentrunId: run.agentrunId } : {}),
-                    title: step.intent,
-                    summary: `The browser automation "${automation.id}"${automation.description ? ` (${automation.description})` : ""} is about to: ${step.intent}. Allow this step?`,
+                    title: action,
+                    summary: `The browser automation "${automation.id}"${automation.description ? ` (${automation.description})` : ""} is about to: ${action}. Allow this?`,
                     details: {
                         automation: automation.id,
-                        step: step.intent,
-                        ...(step.actions && step.actions.length > 0
-                            ? {
-                                  actions: step.actions
-                                      .map((a) => `${a.method ?? "act"}: ${a.description}`)
-                                      .join("; "),
-                              }
-                            : {}),
+                        action,
                         ...(run.prompt ? { request: run.prompt } : {}),
                     },
                     signal,
@@ -61,8 +54,7 @@ export function platformHooks(ctx: HostContext): RunHookFactory {
                     feedback: `${reasons[outcome.reason]}${outcome.feedback ? `: ${outcome.feedback}` : ""}`,
                 };
             },
-            intervene: async (step: Step, withdraw: AbortSignal): Promise<StepApproval> => {
-                const notice = step.notice ?? step.intent;
+            intervene: async (notice: string, withdraw: AbortSignal): Promise<UserDecision> => {
                 const outcome = await ctx.approvals.request({
                     originEventId: origin,
                     ...(run.agentrunId ? { agentrunId: run.agentrunId } : {}),
@@ -70,7 +62,6 @@ export function platformHooks(ctx: HostContext): RunHookFactory {
                     summary: `The browser automation "${automation.id}" waits for you: ${notice}. It continues by itself once that is done; deny to stop the run.`,
                     details: {
                         automation: automation.id,
-                        step: step.intent,
                         ...(run.prompt ? { request: run.prompt } : {}),
                     },
                     signal: AbortSignal.any([signal, withdraw]),
@@ -84,11 +75,11 @@ export function platformHooks(ctx: HostContext): RunHookFactory {
                     feedback: `${outcome.reason}${outcome.feedback ? `: ${outcome.feedback}` : ""}`,
                 };
             },
-            userCode: async (step: Step): Promise<string> => {
+            userCode: async (label: string): Promise<string> => {
                 const value = await ctx.secretInput.requestValue({
                     originEventId: origin,
                     ...(run.agentrunId ? { agentrunId: run.agentrunId } : {}),
-                    title: step.intent,
+                    title: label,
                     description: `Needed by the browser automation "${automation.id}" right now.`,
                     signal,
                 });

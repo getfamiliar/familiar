@@ -28,41 +28,29 @@ const STORED: Automation = {
         },
     ],
     requiresPrivileged: true,
-    result: { check: "an invoice was downloaded" },
-    steps: [
-        {
-            id: "s1",
-            intent: "open the invoices",
-            type: "goto",
-            url: "https://portal.example.com/invoices",
-            accessGate: true,
+    script: [
+        'open("https://portal.example.com/invoices", { gate: true, expect: { text: "Rechnungen" } });',
+        'const invoices = extract("all invoices", { type: "array", items: { type: "object" } });',
+        "for (const invoice of invoices) {",
+        "    click(`the PDF link of invoice ${invoice.number}`, { expect: { downloads: 1 } });",
+        "}",
+        "return `${invoices.length} invoices`;",
+    ].join("\n"),
+    elements: {
+        "click:the Rechnungen link": {
+            selector: "xpath=/html/body/nav/a[2]",
+            description: "Rechnungen link",
+            text: "Rechnungen",
             healedAt: "2026-11-01T10:00:00.000Z",
         },
-        {
-            id: "s2",
-            intent: "download each invoice",
-            type: "forEach",
-            forEach: {
-                source: "invoices",
-                as: "invoice",
-                steps: [
-                    {
-                        id: "s3",
-                        intent: "download %invoice.number%",
-                        type: "download",
-                        healedAt: "2026-11-02T10:00:00.000Z",
-                    },
-                ],
-            },
-        },
-    ],
+    },
     createdAt: "2026-10-01T10:00:00.000Z",
     updatedAt: "2026-11-02T10:00:00.000Z",
     changeReason: "healed",
 };
 
 describe("exporting an automation", () => {
-    it("drops instance data and keeps the plan", () => {
+    it("drops instance data and keeps the script", () => {
         const exported = toExport(STORED);
         const json = JSON.stringify(exported);
 
@@ -77,14 +65,15 @@ describe("exporting an automation", () => {
             "createdAt",
             "changeReason",
             '"version"',
+            "xpath=",
         ]) {
             assert.equal(json.includes(dropped), false, `${dropped} must not be exported`);
         }
         assert.deepEqual(exported.secrets, [
             { variable: "password", kind: "password", description: "portal password" },
         ]);
-        assert.equal(exported.steps[0]?.accessGate, true);
-        assert.equal(exported.steps[1]?.forEach?.steps[0]?.intent, "download %invoice.number%");
+        assert.equal(exported.script, STORED.script);
+        assert.equal("elements" in exported, false);
     });
 
     it("round-trips into a draft under a new id with its own secret names", () => {
@@ -103,7 +92,8 @@ describe("exporting an automation", () => {
         ]);
         assert.deepEqual(draft.parameters, [{ name: "month", description: "billing month" }]);
         assert.equal(draft.requiresPrivileged, true);
-        assert.equal(draft.steps.length, 2);
+        assert.equal(draft.script, STORED.script);
+        assert.deepEqual(draft.elements, {});
     });
 });
 
@@ -122,6 +112,13 @@ describe("reading an exported file", () => {
         assert.throws(() => parseExport([1, 2]), ImportInvalidError);
     });
 
+    it("refuses exports from before scripts", () => {
+        assert.throws(
+            () => parseExport({ ...valid(), formatVersion: 1 }),
+            /Record the automation anew/,
+        );
+    });
+
     it("refuses a newer format version", () => {
         assert.throws(
             () => parseExport({ ...valid(), formatVersion: EXPORT_FORMAT_VERSION + 1 }),
@@ -130,7 +127,7 @@ describe("reading an exported file", () => {
     });
 
     it("refuses invalid content", () => {
-        assert.throws(() => parseExport({ ...valid(), steps: "none" }), ImportInvalidError);
+        assert.throws(() => parseExport({ ...valid(), script: 42 }), ImportInvalidError);
         assert.throws(
             () => parseExport({ ...valid(), suggestedId: "Not Valid" }),
             ImportInvalidError,

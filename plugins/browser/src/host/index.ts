@@ -48,6 +48,7 @@ interface Running {
     readonly runs: RunStore;
     readonly service: BrowserRunService;
     readonly recordings: RecordingService;
+    readonly pool: BrowserPool;
 }
 
 let running: Running | null = null;
@@ -103,7 +104,7 @@ async function start(ctx: HostContext): Promise<void> {
     });
     await service.start();
     const recordings = new RecordingService({ ctx, store, pool, runs, resources, image });
-    running = { ctx, store, runs, service, recordings };
+    running = { ctx, store, runs, service, recordings, pool };
 }
 
 /** Abort runs and reset module state. */
@@ -144,7 +145,14 @@ export default definePlugin({
             }),
         webMenu: () => ({
             weight: -70,
-            items: [{ icon: "globe", label: "Browser", route: `/plugins/${BROWSER_PLUGIN_ID}` }],
+            items: [
+                {
+                    icon: "globe",
+                    label: "Browser automations",
+                    route: `/plugins/${BROWSER_PLUGIN_ID}`,
+                    section: "tools",
+                },
+            ],
         }),
         webPlugin: (ctx) => {
             const root = findPluginRoot();

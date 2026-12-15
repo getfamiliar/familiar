@@ -30,25 +30,21 @@ export interface RunRow {
 
 /** What a finished run returns to its caller. */
 export interface RunResult {
-    /** Markdown answer for the caller. */
+    /** The script's result text, or why it failed. */
     readonly summary: string;
-    /** Raw extract results by key. */
-    readonly data?: Record<string, unknown>;
     /** Files: scratch names for agent runs, run-folder names for UI runs. */
     readonly files?: readonly {
         readonly name: string;
         readonly bytes: number;
         readonly path?: string;
     }[];
-    /** Action automations: the control step's verdict. */
-    readonly check?: { readonly achieved: boolean; readonly evidence: string };
-    readonly healedSteps?: readonly string[];
-    readonly skippedSteps?: readonly string[];
-    readonly failedStep?: {
-        readonly stepId: string;
-        readonly intent: string;
+    /** Elements found anew because the cached ones no longer fit (`<method>:<target>`). */
+    readonly healed?: readonly string[];
+    readonly failure?: {
+        /** Script line of the call that failed. */
+        readonly line: number;
         readonly reason: string;
-        /** The step is an access gate: the user has to renew the access by hand. */
+        /** A `gate` call failed: the user has to renew the access by hand. */
         readonly accessExpired?: boolean;
     };
 }
