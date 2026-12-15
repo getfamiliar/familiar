@@ -46,7 +46,10 @@ const KEY_PATTERN = /^[A-Za-z0-9_:.-]{1,128}$/;
  *   `key` overwrites the previous schedule. Returns `{ key, when }`.
  *
  * `priority` and `privileged` are inherited from the calling agentrun
- * in both modes — same trust-propagation rule as `start_subagent`.
+ * in both modes — same trust-propagation rule as `start_subagent`. So is
+ * the calling run's effective lineage origin (`originTopic`, tool
+ * namespaces): the child row carries it, the scheduled row stores it and
+ * the fired event hands it to its root agentrun.
  * `topic` names the target handler exactly in both modes — there is no
  * fallback up the topic chain, neither now nor when the wake-up fires.
  *
@@ -61,6 +64,7 @@ export function buildScheduleSubagentTool(
     parent: AgentRunRow,
     timezone: string,
     ctx: ToolRunContext,
+    lineageOrigin: string,
 ): Tool<ScheduleSubagentInput, object> {
     return tool<ScheduleSubagentInput, object, NoToolContext>({
         description:
@@ -182,6 +186,7 @@ export function buildScheduleSubagentTool(
                         prompt: prompt ?? null,
                         payload: payload ?? {},
                         privileged: parent.privileged,
+                        originTopic: lineageOrigin,
                         calltype: "scheduled",
                     });
                     return { agentrunId: row.id };
@@ -195,6 +200,7 @@ export function buildScheduleSubagentTool(
                     payload: payload ?? {},
                     priority: parent.priority,
                     privileged: parent.privileged,
+                    originTopic: lineageOrigin,
                 });
                 return {
                     key: row.key,

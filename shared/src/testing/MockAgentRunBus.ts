@@ -52,6 +52,7 @@ export class MockAgentRunBus {
             resultText: null,
             error: null,
             privileged: run.privileged ?? false,
+            originTopic: run.originTopic ?? null,
             calltype: (run.calltype ?? null) as AgentRunCallType | null,
             retryCount: 0,
             notBefore: null,

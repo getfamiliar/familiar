@@ -22,6 +22,9 @@ const TOOL_CTX: ToolRunContext = {
 
 const TIMEZONE = "Europe/Berlin";
 
+/** Effective lineage origin of the calling run in these tests. */
+const LINEAGE_ORIGIN = "chat:web";
+
 /**
  * Minimal stand-in for {@link import("@getfamiliar/shared").ScheduledSubagentBus}
  * supporting only `upsert` — that's all the unified tool calls in this
@@ -40,6 +43,7 @@ class FakeScheduledSubagentBus {
             payload: row.payload ?? {},
             priority: row.priority ?? 50,
             privileged: row.privileged ?? false,
+            originTopic: row.originTopic ?? null,
             createdAt: new Date(),
         };
     }
@@ -71,6 +75,7 @@ function buildParent(eventId: string, partial: Partial<AgentRunRow> = {}): Agent
         resultText: null,
         error: null,
         privileged: false,
+        originTopic: null,
         calltype: null,
         retryCount: 0,
         notBefore: null,
@@ -102,6 +107,7 @@ async function callTool(
         parent,
         TIMEZONE,
         TOOL_CTX,
+        LINEAGE_ORIGIN,
     ) as unknown as ToolExecutor;
     return t.execute(input, { toolCallId: "tc1", messages: [] });
 }
@@ -140,6 +146,7 @@ describe("schedule_subagent — immediate mode (no `when`)", () => {
         assert.equal(child.calltype, "scheduled");
         assert.equal(child.parentAgentrunId, parent.id);
         assert.equal(child.eventId, parent.eventId);
+        assert.equal(child.originTopic, LINEAGE_ORIGIN, "the child inherits the lineage origin");
         assert.equal(scheduled.rows.size, 0);
     });
 
@@ -179,6 +186,11 @@ describe("schedule_subagent — scheduled mode (future `when`)", () => {
 
         assert.equal(out.key, "my-key");
         assert.ok(scheduled.rows.has("my-key"));
+        assert.equal(
+            scheduled.rows.get("my-key")?.originTopic,
+            LINEAGE_ORIGIN,
+            "the wake-up keeps the lineage origin",
+        );
         assert.equal(store.agentruns.size, 0);
     });
 

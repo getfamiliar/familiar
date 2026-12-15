@@ -33,6 +33,7 @@ export class MockEventBus {
             prompt: event.prompt ?? null,
             isExactTopic: event.isExactTopic ?? false,
             privileged: event.privileged === true,
+            originTopic: event.originTopic ?? null,
             outputChatOnFailure: event.outputChatOnFailure === true,
             createdAt: now,
             updatedAt: now,

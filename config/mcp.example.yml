@@ -48,6 +48,14 @@ fetch:
   # denylist: ["*_admin", "delete_*"]
   # approval: ["post_*", "create_*"]
   # privileged: ["*_dangerous"]
+  #
+  # Handler namespaces (optional): tool-name glob → namespace or list.
+  # Matching tools exist only for handlers in those namespaces (topic
+  # prefixes: `mail` covers mail, mail:analyze, …) whose run also
+  # originates there — a subagent inherits its parent's origin.
+  # namespaces:
+  #   "send_*": mail
+  #   "search_*": [mail, research]
 
 # Example of an env-driven MCP. Uncomment and fill in to use.
 #

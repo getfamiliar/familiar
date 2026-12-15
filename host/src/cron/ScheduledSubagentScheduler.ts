@@ -166,6 +166,7 @@ export class ScheduledSubagentScheduler {
             prompt,
             priority: row.priority ?? EVENT_PRIORITY.BACKGROUND,
             privileged: row.privileged,
+            originTopic: row.originTopic,
             payload,
         };
         try {

@@ -120,7 +120,7 @@ export interface SchedulerDeps {
     /** Pool used to assemble MCP tools per runner. */
     readonly mcpPool: Pick<
         McpClientPool,
-        "tools" | "mcpKeysById" | "mcpLevelsByKey" | "refreshIfChanged"
+        "tools" | "mcpKeysById" | "mcpLevelsByKey" | "mcpNamespacesByKey" | "refreshIfChanged"
     >;
     /** Bastion client used to fetch host-side tools (plugin and core) per runner. */
     readonly hostToolsClient: Pick<HostToolsClient, "tools">;
@@ -1085,6 +1085,8 @@ export class AgentrunScheduler {
                     pluginKeysById: hostToolset.keysById,
                     pluginGroupKeys: hostToolset.groupKeys,
                     pluginLevelsByKey: hostToolset.levelsByKey,
+                    pluginNamespacesByKey: hostToolset.namespacesByKey,
+                    mcpNamespacesByKey: mcpPool.mcpNamespacesByKey(),
                     toolRunContext,
                     log,
                     toolCallBus,

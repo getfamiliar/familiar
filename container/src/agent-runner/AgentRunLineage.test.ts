@@ -21,6 +21,7 @@ function row(id: string, parentAgentrunId: string | null, prompt = "p"): AgentRu
         resultText: null,
         error: null,
         privileged: false,
+        originTopic: null,
         retryCount: 0,
         notBefore: null,
         createdAt: new Date(),

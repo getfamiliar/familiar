@@ -186,7 +186,9 @@ async function drain(): Promise<void> {
  * A service over fakes: one handler event `7` (`mail:new`) and one chat
  * event `8` on channel `telegram`, plus the gated tool `mail_send`.
  */
-function setup(options: { config?: Record<string, unknown> } = {}) {
+function setup(
+    options: { config?: Record<string, unknown>; namespaceRefusal?: string | null } = {},
+) {
     const runStates = new Map<string, string>();
     const store = new FakeApprovalStore(runStates);
     const events = new Map<string, EventRow>([
@@ -235,6 +237,7 @@ function setup(options: { config?: Record<string, unknown> } = {}) {
     const tool: GatedTool = {
         key: "mail_send",
         level: "approval",
+        namespaces: [],
         describe: async () => ({ description: "Send a mail", inputSchema: {} }),
         execute: async (args) => {
             executed.push(args);
@@ -249,6 +252,7 @@ function setup(options: { config?: Record<string, unknown> } = {}) {
         config,
         channels,
         resolveTool: (key) => (key === "mail_send" ? tool : undefined),
+        namespaceRefusal: () => options.namespaceRefusal ?? null,
         emit: async (event): Promise<EmitHandle> => {
             summaries.push(event);
             const text = summaryText;
@@ -285,6 +289,19 @@ function pendingId(response: GateResponse): string {
 
 describe("ApprovalService", () => {
     const ARGS = { to: "colleague@example.com", subject: "Hello" };
+
+    it("refuses a namespaced tool outside its namespace before asking anyone", async () => {
+        const t = setup({
+            namespaceRefusal: "tool mail_send is only available to handlers in namespace(s) mail",
+        });
+        const response = await t.request("c1", ARGS);
+        assert.equal(response.status, "failed");
+        assert.equal(response.status === "failed" && response.code, "ToolNotInNamespace");
+        await drain();
+        assert.equal(t.summaries.length, 0, "no summary run");
+        assert.equal(t.channel.sent.length, 0, "nothing delivered");
+        assert.equal(t.store.rows.size, 0, "no approval row");
+    });
 
     it("asks once, delivers with a summary, and executes exactly the approved call", async () => {
         const t = setup();

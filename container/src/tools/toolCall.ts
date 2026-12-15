@@ -31,8 +31,15 @@ const SUGGESTION_LIMIT = 8;
  * `structuredContent`) is applied to the proxied result too.
  *
  * @param pool The wrapped tool pool (built-ins ∪ MCP ∪ plugin tools).
+ * @param hiddenByNamespace Keys of namespaced tools this run may not see
+ *   → the refusal message; a call by such a name fails with
+ *   `ToolNotInNamespace` instead of "unknown tool", so the agent can
+ *   explain why.
  */
-export function buildToolCallTool(pool: ToolSet): Tool<ToolCallInput, unknown> {
+export function buildToolCallTool(
+    pool: ToolSet,
+    hiddenByNamespace: ReadonlyMap<string, string> = new Map(),
+): Tool<ToolCallInput, unknown> {
     return tool<ToolCallInput, unknown, NoToolContext>({
         description:
             "Invoke any available tool by name, including tools not currently in your toolset. " +
@@ -60,6 +67,10 @@ export function buildToolCallTool(pool: ToolSet): Tool<ToolCallInput, unknown> {
         execute: (input, options: ToolExecutionOptions<NoToolContext>) => {
             const target = pool[input.name];
             if (target === undefined) {
+                const refusal = hiddenByNamespace.get(input.name);
+                if (refusal !== undefined) {
+                    throw new ToolError("ToolNotInNamespace", `${refusal}.`);
+                }
                 throw new ToolError("UnknownTool", unknownToolMessage(input.name, pool));
             }
             if (typeof target.execute !== "function") {

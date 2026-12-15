@@ -49,6 +49,8 @@ export interface CatalogTool {
     readonly origin: ToolOrigin;
     /** Security level. MCP tools are unclassified and reported as `default`. */
     readonly level: ToolLevel;
+    /** Handler namespaces the tool is restricted to; absent / empty ⇒ unrestricted. */
+    readonly namespaces?: readonly string[];
     /** Argument JSON Schema, when known (built-ins, plugin tools, MCP tools all carry one). */
     readonly inputSchema?: JsonSchemaObject;
     /** Return JSON Schema — only MCP tools advertise one. */
@@ -408,15 +410,20 @@ export function coerceSchema(value: unknown): JsonSchemaObject | undefined {
 }
 
 /**
- * Prefix a non-`default` tool's description with a compact `[level]`
- * badge so the security class is visible in every render mode without a
- * dedicated column. `default` tools are shown unbadged.
+ * Prefix a tool's description with compact badges so its restrictions are
+ * visible in every render mode without a dedicated column: `[level]` for
+ * a non-`default` level, `[ns: mail, research]` for a tool restricted to
+ * handler namespaces. Unrestricted `default` tools are shown unbadged.
  */
 export function withLevelBadge(tool: CatalogTool): string {
-    if (tool.level === "default") {
-        return tool.description;
+    const badges: string[] = [];
+    if (tool.level !== "default") {
+        badges.push(`[${tool.level}]`);
     }
-    return `[${tool.level}] ${tool.description}`;
+    if (tool.namespaces !== undefined && tool.namespaces.length > 0) {
+        badges.push(`[ns: ${tool.namespaces.join(", ")}]`);
+    }
+    return badges.length === 0 ? tool.description : `${badges.join(" ")} ${tool.description}`;
 }
 
 /** Collapse a multi-line description to a single space-separated line. */

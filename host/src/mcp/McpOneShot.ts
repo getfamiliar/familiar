@@ -10,6 +10,7 @@ import {
     type McpEnvVar,
     type McpNetwork,
     type McpSource,
+    normalizeMcpNamespaces,
 } from "./McpEntry.js";
 
 /**
@@ -63,6 +64,7 @@ export function loadMcpEntryFromFile(filePath: string, id: string): McpEntry | n
         denylist: (e.denylist as string[] | undefined) ?? [],
         approval: (e.approval as string[] | undefined) ?? [],
         privileged: (e.privileged as string[] | undefined) ?? [],
+        namespaces: normalizeMcpNamespaces(e.namespaces),
         image: typeof e.image === "string" ? e.image : undefined,
         package: typeof e.package === "string" ? e.package : undefined,
         version: typeof e.version === "string" ? e.version : undefined,

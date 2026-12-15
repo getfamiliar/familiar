@@ -533,7 +533,9 @@ Every command that lists, tabulates, or reports for a human exposes `--raw` and 
 
 ## Agent tools
 
-How to implement a tool the agent calls (container built-in vs. host core vs. plugin tool, registration, naming, groups, `level`, schema, description, `runJsonTool` & co., `ToolError`, tests) is described in `docs/agent-tools.md`. Read it before adding or changing a tool.
+How to implement a tool the agent calls (container built-in vs. host core vs. plugin tool, registration, naming, groups, `level`, `namespaces`, schema, description, `runJsonTool` & co., `ToolError`, tests) is described in `docs/agent-tools.md`. Read it before adding or changing a tool.
+
+**Tool namespaces.** Plugin / core tools (`PluginTool.namespaces`) and MCP tools (`namespaces:` glob map in `mcp.yml`) can be restricted to handler namespaces (topic prefixes, `shared/src/ToolNamespaces.ts`). A run sees such a tool only when its resolved handler topic *and* its lineage origin (`origin_topic` on `agentruns` / `events` / `scheduled_subagents`, inherited by subagents and deferred wake-ups) lie in one of them; otherwise it is dropped from the pool in `ToolsFactory` and `tool_call` answers `ToolNotInNamespace`. Host-side re-checks: `PluginToolsGateway` (`ToolNamespaceGuard`) and `ApprovalService.request`.
 
 ## Code Style
 

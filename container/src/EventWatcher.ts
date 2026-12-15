@@ -75,7 +75,7 @@ export class EventWatcher {
 
     /**
      * Insert a root agentrun for `event`. Topic, `isExactTopic`,
-     * priority, and payload are copied so the agentrun is
+     * priority, payload, `privileged` and `originTopic` are copied so the agentrun is
      * self-contained for handler resolution and execution.
      *
      * On insert failure the event is marked `failed` directly — no
@@ -98,6 +98,7 @@ export class EventWatcher {
                 payload: event.payload,
                 prompt: event.prompt,
                 privileged: event.privileged,
+                originTopic: event.originTopic,
             });
             this.log.info(`event ${event.id} claimed [${event.topic}], root agentrun ${root.id}`);
         } catch (err) {

@@ -1,4 +1,10 @@
-import { type AgentRunRow, type EventRow, gateMcpTool, type ToolLevel } from "@getfamiliar/shared";
+import {
+    type AgentRunRow,
+    type EventRow,
+    gateMcpTool,
+    resolveMcpToolNamespaces,
+    type ToolLevel,
+} from "@getfamiliar/shared";
 import type { McpRegistry } from "../mcp/McpRegistry.js";
 import type { PluginMcpService } from "../mcp/PluginMcpService.js";
 import { executeRegisteredTool } from "../plugins/ToolsGateway.js";
@@ -27,6 +33,8 @@ export interface GatedTool {
     readonly key: string;
     /** Security level as the host resolves it. */
     readonly level: ToolLevel;
+    /** Handler namespaces the tool is restricted to; empty ⇒ unrestricted. */
+    readonly namespaces: readonly string[];
     /** @returns Description and input schema, for the summary run. */
     describe(): Promise<GatedToolDefinition>;
     /**
@@ -76,6 +84,7 @@ export class ApprovalToolResolver {
             return {
                 key,
                 level: hostTool.level,
+                namespaces: hostTool.namespaces,
                 describe: async () => ({
                     description: hostTool.description,
                     inputSchema: hostTool.inputSchema,
@@ -101,6 +110,7 @@ export class ApprovalToolResolver {
         return {
             key,
             level,
+            namespaces: resolveMcpToolNamespaces(toolName, entry.namespaces),
             describe: async () => {
                 const listed = await this.deps.mcp.getByKey(mcpId).listTools();
                 const definition = listed.tools.find((tool) => tool.name === toolName);

@@ -31,6 +31,7 @@ interface RawAgentRunRow {
     result_text: string | null;
     error: string | null;
     privileged: boolean;
+    origin_topic: string | null;
     calltype: string | null;
     retry_count: number;
     not_before: Date | null;
@@ -90,8 +91,8 @@ export class AgentRunBus {
     async add(run: NewAgentRun): Promise<AgentRunRow> {
         const result = await this.connection.getPool().query<RawAgentRunRow>(
             `INSERT INTO agentruns
-                (event_id, parent_agentrun_id, topic, is_exact_topic, priority, state, prompt, payload, privileged, calltype)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10)
+                (event_id, parent_agentrun_id, topic, is_exact_topic, priority, state, prompt, payload, privileged, calltype, origin_topic)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11)
              RETURNING *`,
             [
                 run.eventId,
@@ -104,6 +105,7 @@ export class AgentRunBus {
                 JSON.stringify(run.payload ?? {}),
                 run.privileged ?? false,
                 run.calltype ?? null,
+                run.originTopic ?? null,
             ],
         );
         return mapRow(result.rows[0]);
@@ -443,6 +445,7 @@ function mapRow(raw: RawAgentRunRow): AgentRunRow {
         resultText: raw.result_text,
         error: raw.error,
         privileged: raw.privileged,
+        originTopic: raw.origin_topic ?? null,
         calltype:
             raw.calltype === "scheduled" || raw.calltype === "started"
                 ? (raw.calltype as AgentRunCallType)

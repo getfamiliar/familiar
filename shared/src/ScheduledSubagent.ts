@@ -31,6 +31,8 @@ export interface ScheduledSubagentRow {
     readonly payload: unknown;
     readonly priority: number;
     readonly privileged: boolean;
+    /** Effective origin topic of the scheduling run (tool namespaces). */
+    readonly originTopic: string | null;
     readonly createdAt: Date;
 }
 
@@ -46,4 +48,5 @@ export interface NewScheduledSubagent {
     readonly payload?: unknown;
     readonly priority?: number;
     readonly privileged?: boolean;
+    readonly originTopic?: string | null;
 }

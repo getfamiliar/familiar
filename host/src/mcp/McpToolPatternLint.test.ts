@@ -40,6 +40,16 @@ describe("findUnmatchedToolPatterns", () => {
         ]);
     });
 
+    it("reports namespaces globs that match no tool", () => {
+        const entry = {
+            ...NO_GATING,
+            namespaces: { "whoop_profile_*": ["health"], profile_get: ["health"] },
+        };
+        assert.deepEqual(findUnmatchedToolPatterns(entry, TOTEM_TOOLS), [
+            { field: "namespaces", pattern: "profile_get", suggestions: ["whoop_profile_get"] },
+        ]);
+    });
+
     it("checks all four gating fields in field order", () => {
         const entry = {
             allowlist: ["a"],

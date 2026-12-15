@@ -90,6 +90,16 @@ Every tool is always reachable: the agent can find any tool with `tool_list` / `
 - `groups` adds curated groups. Group names match `IDENT_PATTERN`, and `all`, `mcp`, `none` are reserved. Coin new names freely (`web`, `reflection`, `cal`).
 - **`core` is special:** it is loaded into every handler that declares no `tools`. Only use it for genuinely ambient capabilities whose description reads sensibly in any context (memory, chat reply, file read). Everything else goes into its own group.
 
+## Namespaces: who sees a tool at all
+
+`namespaces` (plugin and core tools in code, MCP tools via the `namespaces` map in `mcp.yml`, see [mcp.md](mcp.md)) restricts a tool to handlers in the given topic prefixes: `namespaces: ["mail"]` covers `mail`, `mail:analyze`, `mail:new:ms365`, … but not `mailbox`. Groups decide what is *preloaded*; namespaces decide what *exists* for a run. Outside its namespaces the tool is missing from `tool_list`, the preloaded toolset and every `tools:` resolution; `tool_call` / `tool_describe` answer `ToolNotInNamespace` naming the namespaces and the run's handler, and a handler whose `tools:` names it logs a warning.
+
+- **Handler, not event.** The topic that counts is the one of the resolved handler file (`topicFromHandlerPath`): a world event `mail:new:ms365` that falls back to `mail/index.md` runs as `mail`.
+- **Origin binding.** A run gets the tool only when its handler *and* its lineage origin lie in one of the namespaces (`isToolVisibleInTopic`, `shared/src/ToolNamespaces.ts`). The origin is stored as `origin_topic` on `agentruns`, `events` and `scheduled_subagents`: `start_subagent` / `schedule_subagent` children and deferred wake-ups inherit the effective origin of the run that spawned them, root runs of world, plugin, cron and cli-direct events start their own (NULL = their handler topic). Without it, any run could enter a namespace by spawning a subagent there with a prompt of its choice.
+- **Enforced** in the container's `ToolsFactory` (pool filter), for host tools again in the `/plugin-tools/` gateway (`ToolNamespaceGuard`, resolves the run's handler like the container and fails closed) and for `approval` tools in `ApprovalService.request`. MCP tools without `approval` are only enforced in the container — the MCP gateway does not know the calling run.
+- **Limit:** whoever can create handler files in a namespace gets its tools — privileged runs and anything listed in `core.writablePaths`. Never put a namespaced topic folder into `writablePaths`.
+- **When to use:** for tools that only make sense, or would be dangerous, outside one area (sending mail only from `mail` handlers, the web fetcher only inside `research`). A tool that has to stay reachable from everywhere does not belong in a namespace; give it level `approval` instead.
+
 ## Security level
 
 `level` (`shared/src/ToolLevel.ts`) decides who may run the tool. The container's tool wrapper (`ToolsFactory`) enforces it for every call, including `tool_call`: a `privileged` tool in a non-privileged run throws `PrivilegeDenied` with a self-contained message; an `approval` tool never runs in the container but goes to the host's approval gate ([approvals.md](approvals.md)), which asks the user and executes the tool itself once allowed.
@@ -199,7 +209,7 @@ Use real config files in a temp dir (`HostConfigService`) and in-memory fakes fo
 
 ## Making it known
 
-- **Verify the surface:** `familiar tools list` (with the daemon running) shows key, level badge, groups and description exactly as the agent sees them.
+- **Verify the surface:** `familiar tools list` (with the daemon running) shows key, level and namespace badges, groups and description exactly as the agent sees them.
 - **Teach the judgment:** if the tool needs more than its description (how to word an answer, when to ask the user first), add or extend a workspace skill under `host/workspace-template/skills/` and reference it from the description. Existing workspaces receive the edit through the workspace updater ([workspace-updates.md](workspace-updates.md)).
 - **Document it:** user-facing settings in `docs/config.md`, architecture notes in `CLAUDE.md`, plugin tools in the plugin's README.
 
@@ -210,6 +220,7 @@ Use real config files in a temp dir (`HostConfigService`) and in-memory fakes fo
 - [ ] Registered unconditionally; feature-off fails at call time naming the switch
 - [ ] `groups` set (`core` only if truly ambient)
 - [ ] `level` chosen with the prompt-injection question in mind
+- [ ] `namespaces` set if the tool belongs to one area only
 - [ ] Schema: `additionalProperties: false`, `required`, every property described, standard formats
 - [ ] Description: purpose first, when to use, result fields, side effects, skill pointer
 - [ ] Result via `runJsonTool` / `runJsonLinesTool` / `runTextTool`, in the user's timezone and form

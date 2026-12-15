@@ -9,8 +9,8 @@ export type ToolGatingField = (typeof TOOL_GATING_FIELDS)[number];
 
 /** A gating glob in `mcp.yml` that matches none of the MCP's tools. */
 export interface UnmatchedToolPattern {
-    /** The `mcp.yml` field the pattern sits in. */
-    readonly field: ToolGatingField;
+    /** The `mcp.yml` field the pattern sits in (`namespaces`: a key of that mapping). */
+    readonly field: ToolGatingField | "namespaces";
     /** The pattern verbatim from `mcp.yml`. */
     readonly pattern: string;
     /**
@@ -22,7 +22,8 @@ export interface UnmatchedToolPattern {
 }
 
 /**
- * Find every gating glob of an MCP entry that matches none of the tool
+ * Find every gating glob of an MCP entry (the four lists plus the keys
+ * of `namespaces`) that matches none of the tool
  * names the MCP server actually reports. Such a pattern is a silent
  * no-op at runtime — most often a typo or a missing server-side name
  * prefix — so `tools lint-mcps` surfaces it.
@@ -37,18 +38,24 @@ export interface UnmatchedToolPattern {
  * @returns One record per unmatched pattern, in field order then file order.
  */
 export function findUnmatchedToolPatterns(
-    entry: Pick<McpEntry, ToolGatingField>,
+    entry: Pick<McpEntry, ToolGatingField> & Partial<Pick<McpEntry, "namespaces">>,
     toolNames: readonly string[],
 ): UnmatchedToolPattern[] {
     const unmatched: UnmatchedToolPattern[] = [];
+    const check = (field: UnmatchedToolPattern["field"], pattern: string): void => {
+        if (toolNames.some((name) => toolPatternMatches(pattern, name))) {
+            return;
+        }
+        const suggestions = toolNames.filter((name) => toolPatternMatches(`*${pattern}`, name));
+        unmatched.push({ field, pattern, suggestions });
+    };
     for (const field of TOOL_GATING_FIELDS) {
         for (const pattern of entry[field]) {
-            if (toolNames.some((name) => toolPatternMatches(pattern, name))) {
-                continue;
-            }
-            const suggestions = toolNames.filter((name) => toolPatternMatches(`*${pattern}`, name));
-            unmatched.push({ field, pattern, suggestions });
+            check(field, pattern);
         }
+    }
+    for (const pattern of Object.keys(entry.namespaces ?? {})) {
+        check("namespaces", pattern);
     }
     return unmatched;
 }

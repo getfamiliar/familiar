@@ -85,6 +85,12 @@ interface CatalogEntry {
      * non-`default` tool is refused in a non-privileged run.
      */
     readonly level: ToolLevel;
+    /**
+     * Handler namespaces the tool is restricted to (mirrors
+     * `PluginTool.namespaces`); empty ⇒ unrestricted. `ToolsFactory`
+     * drops the tool from runs outside them.
+     */
+    readonly namespaces: readonly string[];
 }
 
 /**
@@ -137,8 +143,9 @@ export class HostToolsClient {
      * threaded into {@link import("../tools/ToolsFactory").ToolsFactory}'s
      * `builtins` so a handler's `tools:` can reference a plugin id as a
      * group (`tools: core, whatsapp`). `groupKeys` carries the curated
-     * groups every host-side tool declares, and `levelsByKey` each
-     * tool's security level.
+     * groups every host-side tool declares, `levelsByKey` each
+     * tool's security level, and `namespacesByKey` the handler
+     * namespaces of every restricted tool.
      *
      * @param eventId Originating event id, bound into every call.
      * @param agentrunId Calling agentrun id, bound into every call.
@@ -159,8 +166,10 @@ export class HostToolsClient {
         keysById: ReadonlyMap<string, ReadonlySet<string>>;
         groupKeys: ReadonlyMap<string, ReadonlySet<string>>;
         levelsByKey: ReadonlyMap<string, ToolLevel>;
+        namespacesByKey: ReadonlyMap<string, readonly string[]>;
     }> {
         const catalog = await this.fetchCatalog();
+        const namespacesByKey = new Map<string, readonly string[]>();
         const toolSet: ToolSet = {};
         const keysById = new Map<string, Set<string>>();
         const groupKeys = new Map<string, Set<string>>();
@@ -179,6 +188,9 @@ export class HostToolsClient {
                     ),
             });
             levelsByKey.set(entry.key, entry.level);
+            if (entry.namespaces.length > 0) {
+                namespacesByKey.set(entry.key, entry.namespaces);
+            }
             // The `core` sentinel is a registration handle, not an
             // addressable plugin id — skip its auto-group so it can't
             // shadow the curated `core` group in the evaluator's
@@ -200,7 +212,7 @@ export class HostToolsClient {
                 perGroup.add(entry.key);
             }
         }
-        return { tools: toolSet, keysById, groupKeys, levelsByKey };
+        return { tools: toolSet, keysById, groupKeys, levelsByKey, namespacesByKey };
     }
 
     /**
@@ -242,6 +254,7 @@ export class HostToolsClient {
                     inputSchema: object;
                     groups?: unknown;
                     level?: unknown;
+                    namespaces?: unknown;
                 };
                 const groups: string[] = [];
                 if (Array.isArray(raw.groups)) {
@@ -258,6 +271,9 @@ export class HostToolsClient {
                     inputSchema: raw.inputSchema,
                     groups,
                     level: parseToolLevel(raw.level),
+                    namespaces: Array.isArray(raw.namespaces)
+                        ? raw.namespaces.filter((ns): ns is string => typeof ns === "string")
+                        : [],
                 });
             }
         }

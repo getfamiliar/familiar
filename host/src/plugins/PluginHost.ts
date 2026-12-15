@@ -75,6 +75,7 @@ import { WebUiRegistry } from "../web/WebUiRegistry.js";
 import { HostContextImpl } from "./HostContextImpl.js";
 import { PromptAppenderRegistry } from "./PromptAppenderRegistry.js";
 import { PromptPlaceholderRegistry } from "./PromptPlaceholderRegistry.js";
+import { namespaceRefusalForRun } from "./ToolNamespaceGuard.js";
 import type { PluginToolsRegistry } from "./ToolsRegistry.js";
 
 /**
@@ -271,6 +272,8 @@ export class PluginHost {
             config: this.config,
             channels: this.approvalChannelRegistry,
             resolveTool: (key) => approvalTools.resolve(key),
+            namespaceRefusal: (toolKey, namespaces, agentrun) =>
+                namespaceRefusalForRun(this.boot.workspaceDir, toolKey, namespaces, agentrun),
             emit: (event) => this.context("core").events.emit(event),
             log: log.child({ component: "approvals" }),
         });

@@ -24,6 +24,7 @@ interface RawRow {
     payload: unknown;
     priority: number;
     privileged: boolean;
+    origin_topic: string | null;
     created_at: Date;
 }
 
@@ -73,15 +74,16 @@ export class ScheduledSubagentBus {
     async upsert(row: NewScheduledSubagent): Promise<ScheduledSubagentRow> {
         const result = await this.connection.getPool().query<RawRow>(
             `INSERT INTO scheduled_subagents
-                (key, fire_at, topic, prompt, payload, priority, privileged)
-             VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)
+                (key, fire_at, topic, prompt, payload, priority, privileged, origin_topic)
+             VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)
              ON CONFLICT (key) DO UPDATE SET
                 fire_at = EXCLUDED.fire_at,
                 topic = EXCLUDED.topic,
                 prompt = EXCLUDED.prompt,
                 payload = EXCLUDED.payload,
                 priority = EXCLUDED.priority,
-                privileged = EXCLUDED.privileged
+                privileged = EXCLUDED.privileged,
+                origin_topic = EXCLUDED.origin_topic
              RETURNING *`,
             [
                 row.key,
@@ -91,6 +93,7 @@ export class ScheduledSubagentBus {
                 JSON.stringify(row.payload ?? {}),
                 row.priority ?? 50,
                 row.privileged ?? false,
+                row.originTopic ?? null,
             ],
         );
         return mapRow(result.rows[0]);
@@ -242,6 +245,7 @@ function mapRow(raw: RawRow): ScheduledSubagentRow {
         payload: raw.payload,
         priority: raw.priority,
         privileged: raw.privileged,
+        originTopic: raw.origin_topic ?? null,
         createdAt: raw.created_at,
     };
 }

@@ -55,12 +55,15 @@ const SKILLS_MENTION_PREAMBLE =
  * @param levelsByKey Per-key security level, for the header line.
  * @param loaded Keys already in the agent's toolset (callable directly).
  * @param ctx Per-call run context for oversized-output offloading.
+ * @param hiddenByNamespace Keys of namespaced tools this run may not see
+ *   → the refusal message (`ToolNotInNamespace` instead of "unknown tool").
  */
 export function buildToolDescribeTool(
     pool: ToolSet,
     levelsByKey: ReadonlyMap<string, ToolLevel>,
     loaded: ReadonlySet<string>,
     ctx: ToolRunContext,
+    hiddenByNamespace: ReadonlyMap<string, string> = new Map(),
 ): Tool<ToolDescribeInput, string> {
     return tool<ToolDescribeInput, string, NoToolContext>({
         description:
@@ -85,6 +88,10 @@ export function buildToolDescribeTool(
             runTextTool(async () => {
                 const target = pool[name];
                 if (target === undefined) {
+                    const refusal = hiddenByNamespace.get(name);
+                    if (refusal !== undefined) {
+                        throw new ToolError("ToolNotInNamespace", `${refusal}.`);
+                    }
                     throw new ToolError("UnknownTool", unknownToolMessage(name, pool));
                 }
 

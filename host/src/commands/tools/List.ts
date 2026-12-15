@@ -6,6 +6,7 @@ import {
     matchesAnyToolPattern,
     prettyStdoutStream,
     renderMarkdown,
+    resolveMcpToolNamespaces,
     type ToolLevel,
 } from "@getfamiliar/shared";
 import { defineCommand } from "citty";
@@ -39,6 +40,7 @@ interface PluginCatalogEntry {
     readonly inputSchema?: unknown;
     readonly groups?: readonly string[];
     readonly level?: ToolLevel;
+    readonly namespaces?: readonly string[];
 }
 
 /**
@@ -249,6 +251,7 @@ async function fetchPluginTools(bastionToken: string | null): Promise<CatalogToo
             origin: isCore ? ("core" as const) : ("plugin" as const),
             inputSchema: coerceSchema(t.inputSchema),
             level: t.level ?? DEFAULT_TOOL_LEVEL,
+            namespaces: t.namespaces ?? [],
         };
     });
 }
@@ -323,6 +326,7 @@ async function fetchMcpTools(
                     inputSchema: t.inputSchema,
                     outputSchema: t.outputSchema,
                     level,
+                    namespaces: resolveMcpToolNamespaces(t.name, entry.namespaces),
                 });
             }
         }

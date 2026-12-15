@@ -30,6 +30,9 @@ export async function replayOne(
         isChat: source.isChat,
         preferredChatChannelId: source.preferredChatChannelId,
         privileged: source.privileged,
+        // Keep the lineage origin, or a replay would lift the event out of
+        // its tool-namespace binding (shared/src/ToolNamespaces.ts).
+        originTopic: source.originTopic,
         outputChatOnFailure: source.outputChatOnFailure,
         idempotencyKey:
             source.idempotencyKey === null ? undefined : `${source.idempotencyKey}-replay`,

@@ -129,6 +129,12 @@ ALTER TABLE events ADD COLUMN IF NOT EXISTS is_exact_topic boolean NOT NULL DEFA
 -- descends from a trusted input. Default false: any plugin that doesn't
 -- explicitly opt in produces non-privileged events.
 ALTER TABLE events ADD COLUMN IF NOT EXISTS privileged boolean NOT NULL DEFAULT false;
+-- Handler topic of the lineage that caused this event, for tool
+-- namespaces. Set only on events fired by a deferred schedule_subagent
+-- (the scheduling run's effective origin); NULL for everything a user,
+-- plugin or cron emits, which then counts as its own origin. Copied onto
+-- the root agentrun by the input-event watcher.
+ALTER TABLE events ADD COLUMN IF NOT EXISTS origin_topic text;
 -- When true and the event ends in 'failed', \`HostContextImpl.emitAndAwait\`
 -- writes a role='assistant' chatmessage with the failure text before
 -- rejecting handle.settled. Default false: only chat plugins (cli-chat,
@@ -170,6 +176,11 @@ ALTER TABLE agentruns ADD COLUMN IF NOT EXISTS is_exact_topic boolean NOT NULL D
 -- agentrun (children spawned via schedule_subagent / start_subagent). See
 -- the matching ALTER on the events table for the trust-model rationale.
 ALTER TABLE agentruns ADD COLUMN IF NOT EXISTS privileged boolean NOT NULL DEFAULT false;
+-- Effective origin of the lineage for tool namespaces: children copy
+-- their parent's effective origin (its origin_topic, else its own
+-- handler topic); root rows copy events.origin_topic. NULL ⇒ the run is
+-- its own origin (the topic of its resolved handler file).
+ALTER TABLE agentruns ADD COLUMN IF NOT EXISTS origin_topic text;
 -- Number of retry attempts already made on this agentrun. Bumped each
 -- time AgentRunner postpones the row due to a retryable inference
 -- error (APICallError.isRetryable). Capped per-handler via maxRetries
@@ -478,6 +489,9 @@ CREATE TABLE IF NOT EXISTS scheduled_subagents (
 
 -- The topic is the handler's whole address; the basename column is gone.
 ALTER TABLE scheduled_subagents DROP COLUMN IF EXISTS handler;
+-- Effective origin of the scheduling run (tool namespaces); the firing
+-- path puts it on the new event as events.origin_topic.
+ALTER TABLE scheduled_subagents ADD COLUMN IF NOT EXISTS origin_topic text;
 -- Re-add the topic CHECK so a widened TOPIC_PATTERN reaches existing tables.
 ALTER TABLE scheduled_subagents DROP CONSTRAINT IF EXISTS scheduled_subagents_topic_format;
 ALTER TABLE scheduled_subagents ADD CONSTRAINT scheduled_subagents_topic_format CHECK (topic ~ '${TOPIC_PATTERN}');

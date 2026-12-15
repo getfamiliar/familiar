@@ -8,6 +8,7 @@ import {
     RESERVED_GROUP_NAMES,
     type ToolLevel,
     validateGroupName,
+    validateNamespace,
 } from "@getfamiliar/shared";
 import type { McpRegistry } from "../mcp/McpRegistry.js";
 
@@ -55,6 +56,13 @@ export interface RegisteredPluginTool {
      * so the container's `ToolsFactory` can enforce it.
      */
     readonly level: ToolLevel;
+    /**
+     * Handler namespaces the tool is restricted to (`PluginTool.namespaces`,
+     * sorted, de-duplicated); empty ⇒ unrestricted. Forwarded over
+     * `/plugin-tools/` and enforced by the container's `ToolsFactory` and
+     * again by the gateway at call time.
+     */
+    readonly namespaces: readonly string[];
 }
 
 /**
@@ -89,11 +97,14 @@ export interface RegisteredPluginTool {
  * 6. Each entry in {@link PluginTool.groups} passes
  *    {@link validateGroupName}, and the array does not list the
  *    plugin's own id (the auto-group already covers that).
+ * 7. Each entry in {@link PluginTool.namespaces} passes
+ *    {@link validateNamespace}.
  *
  * The `"core"` path skips checks 1–3 (the reserved id is, by
  * definition, none of the three things those guards forbid) and
  * lays out tool keys without the plugin-id prefix. Validation of
- * declared groups (check 6 minus the self-id rule) still applies.
+ * declared groups (check 6 minus the self-id rule) and namespaces
+ * (check 7) still applies.
  */
 export class PluginToolsRegistry {
     private readonly mcp: McpRegistry;
@@ -168,6 +179,17 @@ export class PluginToolsRegistry {
                 }
                 groups.add(name);
             }
+            const namespaces = new Set<string>();
+            for (const namespace of tool.namespaces ?? []) {
+                try {
+                    validateNamespace(namespace);
+                } catch (err) {
+                    throw new Error(
+                        `plugin "${pluginId}" tool "${tool.name}": ${err instanceof Error ? err.message : String(err)}`,
+                    );
+                }
+                namespaces.add(namespace);
+            }
             staged.set(key, {
                 pluginId,
                 toolName: tool.name,
@@ -180,6 +202,7 @@ export class PluginToolsRegistry {
                 resume: tool.resume?.bind(tool),
                 groups,
                 level: tool.level ?? DEFAULT_TOOL_LEVEL,
+                namespaces: [...namespaces].sort(),
             });
         }
         for (const [key, registered] of staged) {

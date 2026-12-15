@@ -849,6 +849,18 @@ export interface PluginTool<TInput = unknown, TOutput = unknown> {
      * container-side in `ToolsFactory`. See {@link ToolLevel}.
      */
     readonly level?: ToolLevel;
+    /**
+     * Handler namespaces (topic prefixes, e.g. `["mail"]` or
+     * `["research"]`) this tool is restricted to. Omitted / empty ⇒
+     * available everywhere. Otherwise the tool exists only for agentruns
+     * whose handler topic **and** lineage origin both lie in one of the
+     * namespaces (`mail:analyze` ∈ `mail`); everywhere else it is absent
+     * from `tool_list`, the preloaded toolset and `tools:` resolution,
+     * and a call is refused with `ToolNotInNamespace` — in the container
+     * and again by the host gateway. See `shared/src/ToolNamespaces.ts`.
+     * Each entry must match `TOPIC_PATTERN`; registration fails otherwise.
+     */
+    readonly namespaces?: readonly string[];
 }
 
 /**

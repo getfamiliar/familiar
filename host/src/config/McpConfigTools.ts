@@ -97,7 +97,8 @@ function buildMcpAddTool(deps: ConfigToolsDeps): PluginTool<McpAddArgs, object> 
             "`id`: lowercase letters/digits, starting with a letter (it becomes the tool prefix and tool group). " +
             "`entry`: { title, description, source: docker-mcp-registry|npm|pypi|external, image (docker) | " +
             "package + optional version (npm/pypi) | url (external), env?: [{name, value, is_secret?, description?}], " +
-            "args?: string[], network?: {disable: boolean}, allowlist?/denylist?/approval?/privileged?: tool-name globs }. " +
+            "args?: string[], network?: {disable: boolean}, allowlist?/denylist?/approval?/privileged?: tool-name globs, " +
+            'namespaces?: { "<tool-name glob>": "<handler namespace>" | ["<namespace>", …] } (restricts those tools to handlers in the namespaces, e.g. { "send_*": "mail" }) }. ' +
             'Secret env vars (is_secret or a name containing KEY/TOKEN/PASSWORD/SECRET) must have value "" — their values ' +
             "live in the secret store and the user enters them in a terminal; the result lists the commands. The file is " +
             "linted and restored on errors. Call config_reload to start the server.",

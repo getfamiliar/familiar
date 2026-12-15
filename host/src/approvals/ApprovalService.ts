@@ -153,6 +153,16 @@ export interface ApprovalServiceDeps {
     readonly channels: ApprovalChannelRegistry;
     /** Resolves agent-facing tool keys (host and MCP tools). */
     readonly resolveTool: (key: string) => GatedTool | undefined;
+    /**
+     * Host-side tool-namespace check (`namespaceRefusalForRun`).
+     *
+     * @returns `null` when the run may call the tool, else the refusal message.
+     */
+    readonly namespaceRefusal: (
+        toolKey: string,
+        namespaces: readonly string[],
+        agentrun: AgentRunRow,
+    ) => string | null;
     /** Emits an event through the core context (summary runs). */
     readonly emit: (event: NewEvent) => Promise<EmitHandle>;
     readonly log: Logger;
@@ -232,6 +242,13 @@ export class ApprovalService {
             return failed("BadRequest", `The arguments of "${input.tool}" must be an object.`);
         }
         const args = input.args;
+        const namespaceRefusal = this.deps.namespaceRefusal(tool.key, tool.namespaces, agentrun);
+        if (namespaceRefusal !== null) {
+            this.deps.log.warn(
+                `approval gate refused tool ${tool.key} for agentrun ${agentrun.id} (event ${event.id}): ${namespaceRefusal}`,
+            );
+            return failed("ToolNotInNamespace", namespaceRefusal);
+        }
         if (tool.level !== "approval") {
             // The container's level map is stale (e.g. mcp.yml changed);
             // the host's own classification decides.

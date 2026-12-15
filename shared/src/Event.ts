@@ -115,6 +115,14 @@ export interface EventRow {
      */
     readonly privileged: boolean;
     /**
+     * Handler topic of the lineage that caused this event, for tool
+     * namespaces. Set on events fired by a deferred `schedule_subagent`
+     * (the scheduling run's effective origin); `null` for events a user,
+     * plugin or cron emits — those count as their own origin. Copied to
+     * the root agentrun's {@link import("./AgentRun.js").AgentRunRow.originTopic}.
+     */
+    readonly originTopic: string | null;
+    /**
      * When `true` and the event terminates in `failed`, the host writes
      * a `role='assistant'` chatmessage `"Something went wrong processing
      * the chat message: <error>"` to this event before signalling settle.
@@ -211,6 +219,8 @@ export interface NewEvent {
      * {@link EventRow.privileged} for the trust-model rationale.
      */
     readonly privileged?: boolean;
+    /** See {@link EventRow.originTopic}. Default `null`. */
+    readonly originTopic?: string | null;
     /**
      * When `true` and the event terminates in `failed`, the host writes
      * a `role='assistant'` chatmessage carrying the failure text to this

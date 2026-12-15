@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { type Logger, RESERVED_GROUP_NAMES } from "@getfamiliar/shared";
+import { type Logger, RESERVED_GROUP_NAMES, validateNamespace } from "@getfamiliar/shared";
 import { parse, YAMLParseError } from "yaml";
 import {
     DEFAULT_IDLE_TIMEOUT_SECONDS,
@@ -8,6 +8,7 @@ import {
     type McpEnvVar,
     type McpNetwork,
     type McpSource,
+    normalizeMcpNamespaces,
 } from "./McpEntry.js";
 import { isSecretMcpEnv, mcpEnvSecretName } from "./McpSecrets.js";
 
@@ -181,6 +182,7 @@ function validateEntry(id: string, value: unknown, errors: string[], warnings: s
     validateStringArray(id, "denylist", e.denylist, errors);
     validateStringArray(id, "approval", e.approval, errors);
     validateStringArray(id, "privileged", e.privileged, errors);
+    validateNamespaceMap(id, e.namespaces, errors);
     validateNetwork(id, e.network, errors, warnings);
 
     if (e.command !== undefined && e.command !== null && typeof e.command !== "string") {
@@ -290,6 +292,54 @@ function validateStringArray(id: string, key: string, value: unknown, errors: st
     }
 }
 
+/**
+ * Validate the optional `namespaces` mapping: bare tool-name glob →
+ * namespace or list of namespaces, each a valid topic prefix.
+ *
+ * @param id The entry id, for messages.
+ * @param value The raw `namespaces` value.
+ * @param errors Collects one message per problem.
+ */
+function validateNamespaceMap(id: string, value: unknown, errors: string[]): void {
+    if (value === undefined || value === null) {
+        return;
+    }
+    if (typeof value !== "object" || Array.isArray(value)) {
+        errors.push(
+            `mcp.yml entry "${id}": namespaces must be a mapping of tool-name glob to namespace(s), e.g. { "send_*": mail }.`,
+        );
+        return;
+    }
+    for (const [pattern, namespaces] of Object.entries(value as Record<string, unknown>)) {
+        if (pattern.trim().length === 0) {
+            errors.push(`mcp.yml entry "${id}": namespaces has an empty tool-name glob.`);
+            continue;
+        }
+        const list = typeof namespaces === "string" ? [namespaces] : namespaces;
+        if (!Array.isArray(list) || list.length === 0) {
+            errors.push(
+                `mcp.yml entry "${id}": namespaces["${pattern}"] must be a namespace or a non-empty list of namespaces (got ${describe(namespaces)}).`,
+            );
+            continue;
+        }
+        for (const namespace of list) {
+            if (typeof namespace !== "string") {
+                errors.push(
+                    `mcp.yml entry "${id}": namespaces["${pattern}"] must list strings (got ${describe(namespace)}).`,
+                );
+                continue;
+            }
+            try {
+                validateNamespace(namespace);
+            } catch (err) {
+                errors.push(
+                    `mcp.yml entry "${id}": namespaces["${pattern}"]: ${err instanceof Error ? err.message : String(err)}.`,
+                );
+            }
+        }
+    }
+}
+
 /** Validate the optional `network` block. */
 function validateNetwork(id: string, value: unknown, errors: string[], _warnings: string[]): void {
     if (value === undefined) {
@@ -335,6 +385,7 @@ function materializeEntry(id: string, raw: Record<string, unknown>): McpEntry {
         denylist: (raw.denylist as string[] | undefined) ?? [],
         approval: (raw.approval as string[] | undefined) ?? [],
         privileged: (raw.privileged as string[] | undefined) ?? [],
+        namespaces: normalizeMcpNamespaces(raw.namespaces),
         image: typeof raw.image === "string" ? raw.image : undefined,
         package: typeof raw.package === "string" ? raw.package : undefined,
         version: typeof raw.version === "string" ? raw.version : undefined,

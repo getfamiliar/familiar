@@ -327,6 +327,14 @@ export { ToolCallBus } from "./ToolCallBus.js";
 export { TOOL_CALL_PROXY_NAME, type UnwrappedToolCall, unwrapToolCall } from "./ToolCallProxy.js";
 export { DEFAULT_TOOL_LEVEL, type ToolLevel } from "./ToolLevel.js";
 export {
+    describeNamespaceRefusal,
+    effectiveOriginTopic,
+    isToolVisibleInTopic,
+    isTopicInNamespace,
+    resolveMcpToolNamespaces,
+    validateNamespace,
+} from "./ToolNamespaces.js";
+export {
     DEFAULT_TOOL_CALL_OFFLOADING_LIMIT,
     type OffloadedJson,
     runJsonLinesTool,

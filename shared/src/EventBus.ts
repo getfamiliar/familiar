@@ -66,6 +66,7 @@ interface RawEventRow {
     prompt: string | null;
     is_exact_topic: boolean;
     privileged: boolean;
+    origin_topic: string | null;
     output_chat_on_failure: boolean;
     created_at: Date;
     updated_at: Date;
@@ -171,8 +172,8 @@ export class EventBus {
                 `INSERT INTO events
                    (topic, payload, priority, state, idempotency_key,
                     is_chat, preferred_chat_channel_id, prompt, privileged,
-                    is_exact_topic, output_chat_on_failure)
-                 VALUES ($1, $2::jsonb, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                    is_exact_topic, output_chat_on_failure, origin_topic)
+                 VALUES ($1, $2::jsonb, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                  RETURNING *`,
                 [
                     event.topic,
@@ -186,6 +187,7 @@ export class EventBus {
                     event.privileged ?? false,
                     event.isExactTopic ?? false,
                     event.outputChatOnFailure ?? false,
+                    event.originTopic ?? null,
                 ],
             );
             const row = mapRow(result.rows[0]);
@@ -585,6 +587,7 @@ function mapRow(raw: RawEventRow): EventRow {
         prompt: raw.prompt ?? "",
         isExactTopic: raw.is_exact_topic,
         privileged: raw.privileged,
+        originTopic: raw.origin_topic ?? null,
         outputChatOnFailure: raw.output_chat_on_failure,
         createdAt: raw.created_at,
         updatedAt: raw.updated_at,

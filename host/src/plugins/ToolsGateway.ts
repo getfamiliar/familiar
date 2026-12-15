@@ -18,6 +18,7 @@ import {
     toolSuspension,
 } from "@getfamiliar/shared";
 import type { Bastion, BastionModule } from "../bastion/Bastion.js";
+import { namespaceRefusalForRun } from "./ToolNamespaceGuard.js";
 import type { PluginToolsRegistry, RegisteredPluginTool } from "./ToolsRegistry.js";
 
 /** URL prefix the gateway claims on the bastion's HTTP server. */
@@ -42,6 +43,12 @@ export interface PluginToolsGatewayConfig {
     readonly ensureConnection: () => Promise<PostgresConnection>;
     /** Logger child for gateway lifecycle and dispatch lines. */
     readonly log: Logger;
+    /**
+     * Host path of the workspace, for the tool-namespace check: a
+     * namespaced tool only runs for an agentrun whose handler and origin
+     * lie in one of its namespaces (`namespaceRefusalForRun`).
+     */
+    readonly workspaceDir: string;
 }
 
 /**
@@ -133,11 +140,13 @@ export class PluginToolsGateway implements BastionModule {
     }
 
     /**
-     * Reply with `[{ key, pluginId, description, inputSchema, groups },
-     * ...]`. Only `GET` is supported; other methods get 405. `groups`
-     * is the sorted list of curated groups the tool joins
-     * (mirrors `PluginTool.groups`); the container folds each name
+     * Reply with `[{ key, pluginId, description, inputSchema, groups,
+     * level, namespaces }, ...]`. Only `GET` is supported; other methods
+     * get 405. `groups` is the sorted list of curated groups the tool
+     * joins (mirrors `PluginTool.groups`); the container folds each name
      * into the per-group key map its `ToolsFactory` consults.
+     * `namespaces` (mirrors `PluginTool.namespaces`) lets the container
+     * drop the tool from runs outside them.
      */
     private replyCatalog(req: IncomingMessage, res: ServerResponse): void {
         if (req.method !== "GET") {
@@ -151,6 +160,7 @@ export class PluginToolsGateway implements BastionModule {
             inputSchema: t.inputSchema,
             groups: [...t.groups].sort(),
             level: t.level,
+            namespaces: t.namespaces,
         }));
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify(catalog));
@@ -222,6 +232,19 @@ export class PluginToolsGateway implements BastionModule {
             eventId: event.id,
             agentrunId: agentrun.id,
         });
+        const namespaceRefusal = namespaceRefusalForRun(
+            this.config.workspaceDir,
+            tool.key,
+            tool.namespaces,
+            agentrun,
+        );
+        if (namespaceRefusal !== null) {
+            callLog.warn(
+                `plugin-tools-gateway refused ${tool.key} for agentrun ${agentrun.id}: ${namespaceRefusal}`,
+            );
+            replyFailureBody(res, "ToolNotInNamespace", namespaceRefusal);
+            return;
+        }
         if (tool.level === "approval") {
             // Approval tools run only through the approval gate, which
             // executes them itself with exactly the approved arguments.

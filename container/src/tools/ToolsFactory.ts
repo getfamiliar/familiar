@@ -4,8 +4,11 @@ import {
     type BannerBus,
     type ContainerToolInfo,
     DEFAULT_TOOL_LEVEL,
+    describeNamespaceRefusal,
+    effectiveOriginTopic,
     estimateTokens,
     type FileReadBus,
+    isToolVisibleInTopic,
     type Logger,
     type ScheduledSubagentBus,
     TOOL_CALL_PROXY_NAME,
@@ -13,6 +16,7 @@ import {
     ToolError,
     type ToolLevel,
     type ToolRunContext,
+    topicFromHandlerPath,
 } from "@getfamiliar/shared";
 import { asSchema, type Tool, type ToolSet } from "ai";
 import type { ChatManager } from "../chat/ChatManager.js";
@@ -221,6 +225,17 @@ export interface ToolsFactoryContext {
      */
     readonly mcpLevelsByKey?: ReadonlyMap<string, ToolLevel>;
     /**
+     * Plugin / host-core tool key → the handler namespaces it is
+     * restricted to (`PluginTool.namespaces`); unrestricted keys are
+     * absent. See {@link ToolsFactory.build} for the filter.
+     */
+    readonly pluginNamespacesByKey?: ReadonlyMap<string, readonly string[]>;
+    /**
+     * MCP tool key → the handler namespaces its `mcp.yml` `namespaces`
+     * globs assign; unrestricted keys are absent.
+     */
+    readonly mcpNamespacesByKey?: ReadonlyMap<string, readonly string[]>;
+    /**
      * Per-call runner context (byte budget + spill function). Threaded
      * into every container-side tool wrapper so the three
      * {@link import("@getfamiliar/shared").runJsonTool}-family runners
@@ -330,6 +345,7 @@ export class ToolsFactory {
     static async build(context: ToolsFactoryContext = {}): Promise<ToolSet> {
         const systemTools: ToolSet = {};
         const toolRunContext = context.toolRunContext ?? FALLBACK_TOOL_RUN_CONTEXT;
+        const scope = resolveNamespaceScope(context);
         if (context.chat && context.eventId) {
             systemTools.send_chat = buildSendChatTool(
                 context.chat,
@@ -343,6 +359,7 @@ export class ToolsFactory {
                 context.parent,
                 context.waitForSubagent,
                 toolRunContext,
+                scope.originTopic,
             );
         }
         if (context.scheduledSubagentBus && context.parent && context.timezone) {
@@ -353,6 +370,7 @@ export class ToolsFactory {
                     context.parent,
                     context.timezone,
                     toolRunContext,
+                    scope.originTopic,
                 );
             }
             systemTools.unschedule_subagent = buildUnscheduleSubagentTool(
@@ -402,7 +420,17 @@ export class ToolsFactory {
 
         const mcpTools = context.mcpTools ?? {};
         const pluginTools = context.pluginTools ?? {};
-        const allTools: ToolSet = { ...systemTools, ...mcpTools, ...pluginTools };
+        // Tool namespaces: a namespaced tool outside the run's handler
+        // and lineage origin does not exist for this run — not in the
+        // pool, so not in tool_list / tool_describe / tool_call, not in
+        // any group and not resolvable by `tools:`. The host gateways
+        // check again at call time.
+        const { tools: allTools, hidden: hiddenByNamespace } = filterByNamespace(
+            { ...systemTools, ...mcpTools, ...pluginTools },
+            context,
+            scope,
+        );
+        warnAboutHiddenToolEntries(context, hiddenByNamespace);
         const availableKeys = new Set(Object.keys(allTools));
         const mcpKeys = new Set(Object.keys(mcpTools));
 
@@ -521,12 +549,13 @@ export class ToolsFactory {
         }));
         const metaToolRunContext = context.toolRunContext ?? FALLBACK_TOOL_RUN_CONTEXT;
         out[TOOL_LIST_KEY] = buildToolListTool(catalog, loaded, metaToolRunContext);
-        out[TOOL_CALL_KEY] = buildToolCallTool(wrappedTools);
+        out[TOOL_CALL_KEY] = buildToolCallTool(wrappedTools, hiddenByNamespace);
         out[TOOL_DESCRIBE_KEY] = buildToolDescribeTool(
             allTools,
             levelsByKey,
             loaded,
             metaToolRunContext,
+            hiddenByNamespace,
         );
         return out;
     }
@@ -558,8 +587,8 @@ export class ToolsFactory {
         };
         const tools: ToolSet = {
             send_chat: buildSendChatTool(chat, "", ctx),
-            start_subagent: buildStartSubagentTool(bus, parent, waitForSubagent, ctx),
-            schedule_subagent: buildScheduleSubagentTool(bus, scheduled, parent, "UTC", ctx),
+            start_subagent: buildStartSubagentTool(bus, parent, waitForSubagent, ctx, ""),
+            schedule_subagent: buildScheduleSubagentTool(bus, scheduled, parent, "UTC", ctx, ""),
             unschedule_subagent: buildUnscheduleSubagentTool(scheduled, ctx),
             get_scheduled_subagents: buildGetScheduledSubagentsTool(scheduled, "UTC", ctx),
             banner_create: buildBannerCreateTool(banners, parent, "UTC", ctx),
@@ -593,6 +622,108 @@ export class ToolsFactory {
 async function readRawInputSchema(tool: Tool): Promise<object> {
     const resolved = await Promise.resolve(asSchema(tool.inputSchema).jsonSchema);
     return resolved as object;
+}
+
+/** Handler and lineage origin of a run, as the namespace filter sees them. */
+interface NamespaceScope {
+    /** Topic of the run's resolved handler file (`null` when unknown). */
+    readonly handlerTopic: string | null;
+    /**
+     * The run's effective lineage origin, handed to the subagent tools so
+     * children inherit it. Falls back to the run's own topic when the
+     * handler path is unknown (tests, catalog paths).
+     */
+    readonly originTopic: string;
+}
+
+/**
+ * Work out the handler topic and effective lineage origin of the run.
+ *
+ * @param context The factory context (`handlerPath`, `parent`).
+ * @returns The scope the namespace filter and subagent tools use.
+ */
+function resolveNamespaceScope(context: ToolsFactoryContext): NamespaceScope {
+    const handlerTopic =
+        context.handlerPath === undefined ? null : topicFromHandlerPath(context.handlerPath);
+    const ownTopic = handlerTopic ?? context.parent?.topic ?? "";
+    return {
+        handlerTopic,
+        originTopic: effectiveOriginTopic(context.parent?.originTopic ?? null, ownTopic),
+    };
+}
+
+/**
+ * The tool's namespaces from the plugin / MCP maps; empty ⇒ unrestricted.
+ *
+ * @param context The factory context.
+ * @param key Tool key.
+ * @returns The namespaces.
+ */
+function namespacesOf(context: ToolsFactoryContext, key: string): readonly string[] {
+    return context.pluginNamespacesByKey?.get(key) ?? context.mcpNamespacesByKey?.get(key) ?? [];
+}
+
+/**
+ * Drop every namespaced tool the run may not see. Fails closed: with an
+ * unknown handler topic every namespaced tool is hidden.
+ *
+ * @param pool Built-ins ∪ MCP ∪ plugin tools.
+ * @param context The factory context.
+ * @param scope The run's handler and origin.
+ * @returns The visible pool and, per hidden key, the refusal message.
+ */
+function filterByNamespace(
+    pool: ToolSet,
+    context: ToolsFactoryContext,
+    scope: NamespaceScope,
+): { tools: ToolSet; hidden: Map<string, string> } {
+    const tools: ToolSet = {};
+    const hidden = new Map<string, string>();
+    for (const [key, t] of Object.entries(pool)) {
+        const namespaces = namespacesOf(context, key);
+        if (namespaces.length === 0) {
+            tools[key] = t;
+            continue;
+        }
+        if (
+            scope.handlerTopic !== null &&
+            isToolVisibleInTopic(namespaces, scope.handlerTopic, scope.originTopic)
+        ) {
+            tools[key] = t;
+            continue;
+        }
+        hidden.set(
+            key,
+            describeNamespaceRefusal(
+                key,
+                namespaces,
+                scope.handlerTopic ?? "(unknown handler)",
+                scope.originTopic,
+            ),
+        );
+    }
+    return { tools, hidden };
+}
+
+/**
+ * Log a warning for every `tools:` entry that names a tool the run may
+ * not see, so a handler author learns why it is missing.
+ *
+ * @param context The factory context (`tools`, `log`, `handlerPath`).
+ * @param hidden Hidden key → refusal message.
+ */
+function warnAboutHiddenToolEntries(
+    context: ToolsFactoryContext,
+    hidden: ReadonlyMap<string, string>,
+): void {
+    for (const entry of context.tools ?? []) {
+        const refusal = hidden.get(entry);
+        if (refusal !== undefined) {
+            context.log?.warn(
+                `handler ${context.handlerPath ?? "(unknown)"} lists ${entry} in tools:, but ${refusal} — not loaded`,
+            );
+        }
+    }
 }
 
 /**

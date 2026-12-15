@@ -137,6 +137,7 @@ doubles as a tool group name — see "Built-in groups" below.
 | `denylist` | array of strings | no | `[]` | Bare tool-name globs; matching tools are hidden (removed from the allowlist survivors). |
 | `approval` | array of strings | no | `[]` | Bare tool-name globs; matching tools get security level `approval`. |
 | `privileged` | array of strings | no | `[]` | Bare tool-name globs; matching tools get security level `privileged` (wins over `approval` on overlap). |
+| `namespaces` | mapping | no | `{}` | Bare tool-name glob → handler namespace or list of namespaces; matching tools exist only for handlers in those namespaces. See "Restricting MCP tools to handler namespaces". |
 | `idleTimeoutSeconds` | positive integer | no | `1800` | Seconds of stdio inactivity after which the child is closed and reaped. Next request cold-spawns. Has no effect on HTTP / external transports. |
 
 ### `env` entries
@@ -410,6 +411,24 @@ atlassian:
   privileged: ["jira_admin_*"]                 # admin tools: privileged runs only
 ```
 
+## Restricting MCP tools to handler namespaces: `namespaces`
+
+`namespaces` maps bare tool-name globs to one handler namespace or a list of them. A namespace is a topic prefix: `mail` covers the handlers `mail`, `mail:analyze`, `mail:new:ms365`, …, but not `mailbox`. A tool matching several globs gets the union; a tool matching none stays available everywhere.
+
+```yaml
+gmail:
+  # …
+  namespaces:
+    "send_*": mail                     # sending only from mail handlers
+    search_threads: [mail, research]   # searching from mail and research handlers
+```
+
+A namespaced tool exists for an agentrun only when **both** its handler and its lineage origin lie in one of the tool's namespaces. The lineage origin is the handler that started the chain: a subagent (`start_subagent`, `schedule_subagent`, also a deferred wake-up) inherits it from the run that spawned it. A chat run that starts `mail:send` therefore does not get the `mail` tools there; otherwise any run could reach them by spawning a subagent in the namespace with a prompt of its choice. Cron firings, world events, plugin events and direct cli-chat calls (`/mail/send …`) start their own lineage.
+
+Outside its namespaces the tool is absent from `tool_list`, the preloaded toolset and every `tools:` resolution; `tool_call` / `tool_describe` on it answer `ToolNotInNamespace` with the reason, and a handler whose `tools:` names it explicitly logs a warning. The container enforces this for MCP tools; the MCP gateway itself does not know the calling run, except that the approval gate re-checks `approval`-level tools on the host.
+
+Whoever can create handler files in a namespace can reach its tools — privileged runs and anything in `core.writablePaths`. Keep topic folders with namespaced tools out of `writablePaths`.
+
 ## Operations
 
 - **Reload.** `familiar config reload` applies `config/mcp.yml` (together with `config/config.yml`) to the running daemon — see "Reloading `mcp.yml`" below.
@@ -426,7 +445,7 @@ atlassian:
 - **Lint.** `familiar tools lint-mcps` validates `config/mcp.yml` and lists the configured MCPs (id,
   source, package). A missing file is treated as "no MCPs" and is not an error. When the daemon is
   running, it also lists each gated MCP's tools through the bastion and warns about every
-  `allowlist` / `denylist` / `approval` / `privileged` pattern that matches no tool — such a pattern
+  `allowlist` / `denylist` / `approval` / `privileged` pattern or `namespaces` glob that matches no tool — such a pattern
   is a silent no-op at runtime. The warning suggests tool names that end with the pattern, which
   catches the common miss of a server prefixing its own tool names (totem reports
   `whoop_profile_update`, so `profile_update` matches nothing). Without the daemon the check is

@@ -324,7 +324,7 @@ export class McpGateway implements BastionModule {
 
     /**
      * Reply with the catalog of declared MCPs as a JSON array of
-     * `{ id, title, description, allowlist, denylist, approval, privileged, generation }`.
+     * `{ id, title, description, allowlist, denylist, approval, privileged, namespaces, generation }`.
      * `generation` changes whenever the id's transport is rebuilt by a
      * reload, telling the container pool to reconnect that client.
      * Used by the agent's `McpClientPool` at boot to discover what to
@@ -345,6 +345,7 @@ export class McpGateway implements BastionModule {
             denylist: readonly string[];
             approval: readonly string[];
             privileged: readonly string[];
+            namespaces: Readonly<Record<string, readonly string[]>>;
             generation: number;
         }> = [];
         for (const transport of this.transports.values()) {
@@ -357,6 +358,7 @@ export class McpGateway implements BastionModule {
                 denylist: entry?.denylist ?? [],
                 approval: entry?.approval ?? [],
                 privileged: entry?.privileged ?? [],
+                namespaces: entry?.namespaces ?? {},
                 generation: this.generations.get(transport.id) ?? 0,
             });
         }

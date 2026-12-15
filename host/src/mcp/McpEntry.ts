@@ -75,6 +75,15 @@ export interface McpEntry {
     readonly denylist: readonly string[];
     readonly approval: readonly string[];
     readonly privileged: readonly string[];
+    /**
+     * Handler namespaces per tool (`shared/src/ToolNamespaces.ts`): bare
+     * tool-name glob → namespaces (normalized to lists; `mcp.yml` also
+     * accepts a single string). A tool matching several globs gets their
+     * union; a tool matching none is unrestricted. Resolved
+     * container-side, and by the approval gate for approval-level tools.
+     * Default `{}`.
+     */
+    readonly namespaces: Readonly<Record<string, readonly string[]>>;
     /** Required when `source === "docker-mcp-registry"`. */
     readonly image?: string;
     /** Required when `source === "npm"` or `source === "pypi"`. */
@@ -90,6 +99,29 @@ export interface McpEntry {
      * from `mcp.yml`. Has no effect on HTTP/external transports.
      */
     readonly idleTimeoutSeconds: number;
+}
+
+/**
+ * Normalize an `mcp.yml` `namespaces` value (already validated by the
+ * loader) to glob → list form. Malformed shapes yield `{}`; non-string
+ * list entries are dropped.
+ *
+ * @param raw The raw `namespaces` value of an entry.
+ * @returns The normalized map.
+ */
+export function normalizeMcpNamespaces(raw: unknown): Readonly<Record<string, readonly string[]>> {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+        return {};
+    }
+    const result: Record<string, readonly string[]> = {};
+    for (const [pattern, value] of Object.entries(raw as Record<string, unknown>)) {
+        if (typeof value === "string") {
+            result[pattern] = [value];
+        } else if (Array.isArray(value)) {
+            result[pattern] = value.filter((item): item is string => typeof item === "string");
+        }
+    }
+    return result;
 }
 
 /**

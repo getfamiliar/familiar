@@ -116,6 +116,15 @@ export interface AgentRunRow {
      */
     readonly privileged: boolean;
     /**
+     * Effective origin of the lineage for tool namespaces
+     * (`shared/src/ToolNamespaces.ts`): children copy their parent's
+     * effective origin, root rows copy {@link import("./Event.js").EventRow.originTopic}.
+     * `null` ⇒ the run is its own origin (the topic of its resolved
+     * handler file). Prevents a run from reaching namespaced tools by
+     * spawning a subagent inside the namespace.
+     */
+    readonly originTopic: string | null;
+    /**
      * How this agentrun was spawned. `null` for root agentruns;
      * `'scheduled'` for children spawned by `schedule_subagent` without a
      * future `when` (fire-and-forget immediate dispatch); `'started'`
@@ -173,6 +182,8 @@ export interface NewAgentRun {
      * event (root agentrun) or parent agentrun (children).
      */
     readonly privileged?: boolean;
+    /** See {@link AgentRunRow.originTopic}. Default `null`. */
+    readonly originTopic?: string | null;
     /**
      * How this agentrun was spawned. Omitted / `null` for root rows
      * inserted by the input-event watcher. Set to `'scheduled'` or

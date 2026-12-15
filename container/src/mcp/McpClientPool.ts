@@ -1,5 +1,11 @@
 import { createMCPClient, type MCPClient } from "@ai-sdk/mcp";
-import { gateMcpTool, type Logger, type McpToolGating, type ToolLevel } from "@getfamiliar/shared";
+import {
+    gateMcpTool,
+    type Logger,
+    type McpToolGating,
+    resolveMcpToolNamespaces,
+    type ToolLevel,
+} from "@getfamiliar/shared";
 import type { ToolSet } from "ai";
 import { bastionAuthHeaders } from "../utils/BastionAuth.js";
 
@@ -26,6 +32,8 @@ export interface McpClientPoolConfig {
  * `mcp.yml`) and needs the id plus the four tool-gating glob lists.
  */
 interface CatalogEntry extends McpToolGating {
+    /** `mcp.yml` `namespaces`: bare tool-name glob → handler namespaces. */
+    readonly namespaces: Readonly<Record<string, readonly string[]>>;
     readonly id: string;
     readonly title: string;
     readonly description: string;
@@ -35,6 +43,7 @@ interface CatalogEntry extends McpToolGating {
 
 /** Internal record per declared MCP after the pool has connected. */
 interface PooledClient extends McpToolGating {
+    readonly namespaces: Readonly<Record<string, readonly string[]>>;
     readonly id: string;
     readonly title: string;
     readonly client: MCPClient;
@@ -69,6 +78,7 @@ export class McpClientPool {
     private merged: ToolSet = {};
     private keysById: Map<string, ReadonlySet<string>> = new Map();
     private levelsByKey: Map<string, ToolLevel> = new Map();
+    private namespacesByKey: Map<string, readonly string[]> = new Map();
     /** Catalog generation last attempted per id, whether the connect succeeded or not. */
     private readonly attemptedGenerations = new Map<string, number>();
     /** The refresh in progress, shared by concurrent {@link refreshIfChanged} callers. */
@@ -155,6 +165,7 @@ export class McpClientPool {
         this.merged = merge.merged;
         this.keysById = merge.keysById;
         this.levelsByKey = merge.levelsByKey;
+        this.namespacesByKey = merge.namespacesByKey;
         const totalTools = countTools(this.merged);
         const breakdown = this.clients
             .map(
@@ -206,6 +217,16 @@ export class McpClientPool {
         return this.levelsByKey;
     }
 
+    /**
+     * Map of namespaced MCP tool key → the handler namespaces its MCP's
+     * `mcp.yml` `namespaces` globs assign; unrestricted tools are
+     * omitted. Threaded into `ToolsFactory`, which drops a tool from
+     * runs outside its namespaces.
+     */
+    mcpNamespacesByKey(): ReadonlyMap<string, readonly string[]> {
+        return this.namespacesByKey;
+    }
+
     /** Close every client. Per-client failures are logged and swallowed. */
     async close(): Promise<void> {
         await this.closeClients(this.clients);
@@ -214,6 +235,7 @@ export class McpClientPool {
         this.merged = {};
         this.keysById = new Map();
         this.levelsByKey = new Map();
+        this.namespacesByKey = new Map();
     }
 
     /**
@@ -270,6 +292,7 @@ export class McpClientPool {
                     denylist: stringArray(e.denylist),
                     approval: stringArray(e.approval),
                     privileged: stringArray(e.privileged),
+                    namespaces: namespaceMap(e.namespaces),
                     generation: typeof e.generation === "number" ? e.generation : 0,
                 });
             }
@@ -299,6 +322,7 @@ export class McpClientPool {
             denylist: entry.denylist,
             approval: entry.approval,
             privileged: entry.privileged,
+            namespaces: entry.namespaces,
         };
     }
 
@@ -324,10 +348,12 @@ export class McpClientPool {
         merged: ToolSet;
         keysById: Map<string, ReadonlySet<string>>;
         levelsByKey: Map<string, ToolLevel>;
+        namespacesByKey: Map<string, readonly string[]>;
     } {
         const merged: ToolSet = {};
         const keysById = new Map<string, ReadonlySet<string>>();
         const levelsByKey = new Map<string, ToolLevel>();
+        const namespacesByKey = new Map<string, readonly string[]>();
         for (const c of this.clients) {
             const idKeys = new Set<string>();
             let dropped = 0;
@@ -343,6 +369,10 @@ export class McpClientPool {
                 if (level !== "default") {
                     levelsByKey.set(key, level);
                 }
+                const namespaces = resolveMcpToolNamespaces(toolName, c.namespaces);
+                if (namespaces.length > 0) {
+                    namespacesByKey.set(key, namespaces);
+                }
             }
             keysById.set(c.id, idKeys);
             if (dropped > 0) {
@@ -351,7 +381,7 @@ export class McpClientPool {
                 );
             }
         }
-        return { merged, keysById, levelsByKey };
+        return { merged, keysById, levelsByKey, namespacesByKey };
     }
 }
 
@@ -365,6 +395,24 @@ function stringArray(value: unknown): string[] {
         return [];
     }
     return value.filter((v): v is string => typeof v === "string");
+}
+
+/**
+ * Coerce the catalog's `namespaces` value to glob → string list,
+ * dropping anything malformed. Absent ⇒ `{}` (no restriction).
+ */
+function namespaceMap(value: unknown): Readonly<Record<string, readonly string[]>> {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        return {};
+    }
+    const result: Record<string, readonly string[]> = {};
+    for (const [pattern, namespaces] of Object.entries(value as Record<string, unknown>)) {
+        const list = stringArray(namespaces);
+        if (list.length > 0) {
+            result[pattern] = list;
+        }
+    }
+    return result;
 }
 
 /** Count keys on a ToolSet without leaking `Object.keys` allocations elsewhere. */

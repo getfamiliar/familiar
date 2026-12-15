@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { lintMcpConfigFile } from "./McpConfigLoader.js";
+import { MockLogger } from "@getfamiliar/shared/testing";
+import { lintMcpConfigFile, loadMcpEntries } from "./McpConfigLoader.js";
 
 let scratch: string;
 
@@ -130,6 +131,67 @@ describe("McpConfigLoader — secret env values", () => {
         );
         assert.ok(
             result.warnings.some((w) => w.includes("familiar secrets set mcp/github/GITHUB_TOKEN")),
+        );
+    });
+});
+
+describe("McpConfigLoader — tool namespaces", () => {
+    it("accepts a namespace or a list per glob and normalizes both to lists", () => {
+        const file = write(`
+gmail:
+  title: "Gmail"
+  description: "Mail."
+  source: external
+  url: "https://example.com/mcp"
+  namespaces:
+    "send_*": mail
+    search_threads: [mail, "chat:telegram"]
+`);
+        const result = lintMcpConfigFile(file);
+        assert.equal(result.ok, true, `errors: ${JSON.stringify(result.errors)}`);
+        const entry = loadMcpEntries(file, new MockLogger()).get("gmail");
+        assert.deepEqual(entry?.namespaces, {
+            "send_*": ["mail"],
+            search_threads: ["mail", "chat:telegram"],
+        });
+    });
+
+    it("defaults to no namespaces", () => {
+        const file = write(`
+fetch:
+  title: "Fetch"
+  description: "Fetches a URL."
+  source: docker-mcp-registry
+  image: mcp/fetch
+`);
+        assert.deepEqual(loadMcpEntries(file, new MockLogger()).get("fetch")?.namespaces, {});
+    });
+
+    it("rejects a list instead of a mapping, an empty list and an invalid namespace", () => {
+        const asList = write(`
+gmail:
+  title: "Gmail"
+  description: "Mail."
+  source: external
+  url: "https://example.com/mcp"
+  namespaces: [mail]
+`);
+        assert.match(lintMcpConfigFile(asList).errors.join("\n"), /namespaces must be a mapping/);
+        const bad = write(`
+gmail:
+  title: "Gmail"
+  description: "Mail."
+  source: external
+  url: "https://example.com/mcp"
+  namespaces:
+    "send_*": []
+    search: "mail/inbox"
+`);
+        const errors = lintMcpConfigFile(bad).errors.join("\n");
+        assert.match(errors, /namespaces\["send_\*"\] must be a namespace or a non-empty list/);
+        assert.match(
+            errors,
+            /namespaces\["search"\]: tool namespace "mail\/inbox" is not a valid topic prefix/,
         );
     });
 });

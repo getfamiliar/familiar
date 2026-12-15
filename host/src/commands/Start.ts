@@ -422,6 +422,7 @@ export const startCommand = defineCommand({
                 registry: pluginToolsRegistry,
                 ensureConnection: () => pluginHost.ensureConnection(),
                 log: log.child({ component: "plugin-tools-gateway" }),
+                workspaceDir: boot.workspaceDir,
             });
             // The agent container reports its built-in tool catalog here on
             // startup; the registry backs the `tools list` CLI.

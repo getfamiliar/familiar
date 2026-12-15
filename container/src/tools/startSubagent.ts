@@ -46,7 +46,9 @@ export type WaitForSubagent = (childId: string) => Promise<AgentRunRow>;
  * parent's slot for the full duration.
  *
  * The child inherits `event_id`, `priority`, and `privileged` from
- * the parent and is tagged `calltype='started'`. Its `topic` names the
+ * the parent, carries the parent's effective lineage origin as its
+ * `originTopic` (tool namespaces, `shared/src/ToolNamespaces.ts`) and is
+ * tagged `calltype='started'`. Its `topic` names the
  * target handler exactly — there is no fallback up the topic chain.
  *
  * Errors during child insertion, handler resolution, or a failed
@@ -59,6 +61,7 @@ export function buildStartSubagentTool(
     parent: AgentRunRow,
     waitForSubagent: WaitForSubagent,
     ctx: ToolRunContext,
+    lineageOrigin: string,
 ): Tool<StartSubagentInput, string> {
     return tool<StartSubagentInput, string, NoToolContext>({
         description:
@@ -139,6 +142,7 @@ export function buildStartSubagentTool(
                         prompt: prompt ?? null,
                         payload: payload ?? {},
                         privileged: parent.privileged,
+                        originTopic: lineageOrigin,
                         calltype: "started",
                     });
                 } catch (err) {
