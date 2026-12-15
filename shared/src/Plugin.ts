@@ -8,6 +8,7 @@ import type { BannerRow } from "./BannerBus.js";
 import type { CalendarApi } from "./Calendar.js";
 import type { ChatFilter, ChatHistoryQuery, ChatMessage } from "./ChatMessage.js";
 import type { ChatHandler, ChatUnsubscribe } from "./ChatMessageBus.js";
+import type { FamiliarCliApi } from "./CliCommandTree.js";
 import type { ConfigService } from "./Config.js";
 import type { EventFile, EventRow, NewEvent } from "./Event.js";
 import type { FileReadSummary, FileReadSummaryOptions } from "./FileRead.js";
@@ -433,6 +434,13 @@ export interface HostContext {
     readonly isDevMode: boolean;
     /** Version of the running familiar host (the `@getfamiliar/host` package version, e.g. `0.4.2`). */
     readonly familiarVersion: string;
+    /**
+     * How to run the `familiar` CLI of this installation as a child
+     * process (same node, same entry script, same instance folder), plus
+     * a description of its command tree. Example: the web-cli plugin's
+     * console. Spawn the command directly, never through a shell.
+     */
+    readonly cli: FamiliarCliApi;
     /**
      * The assistant's name (`avatar.name`, default `Familiar`),
      * read on every access so it follows `familiar config reload`. Use it

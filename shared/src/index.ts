@@ -79,6 +79,12 @@ export {
     type NewChatMessage,
 } from "./ChatMessage.js";
 export { type ChatHandler, ChatMessageBus, type ChatUnsubscribe } from "./ChatMessageBus.js";
+export type {
+    CliCommandNode,
+    CliOption,
+    CliPositional,
+    FamiliarCliApi,
+} from "./CliCommandTree.js";
 export {
     ASSISTANT_NAME_CONFIG_KEY,
     type ConfigService,

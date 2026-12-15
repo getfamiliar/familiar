@@ -30,6 +30,7 @@ import {
     EventBus,
     type EventFile,
     type EventRow,
+    type FamiliarCliApi,
     FileReadBus,
     type FileReadSummary,
     type FileReadSummaryOptions,
@@ -76,6 +77,7 @@ import {
 } from "@getfamiliar/shared";
 import type { ApprovalChannelRegistry } from "../approvals/ApprovalChannelRegistry.js";
 import type { ApprovalService } from "../approvals/ApprovalService.js";
+import { describeRegisteredCommands } from "../commands/CommandTree.js";
 import { inspectPidFile } from "../commands/pidfile.js";
 import type { MailStyleStore } from "../mail/MailStyleStore.js";
 import type { PluginMcpService } from "../mcp/PluginMcpService.js";
@@ -146,6 +148,11 @@ export interface HostContextImplDeps {
      * (`boot.tmpDir`) so there is one source of truth.
      */
     tmpDir: string;
+    /**
+     * The instance folder (`boot.homeDir`), surfaced as `ctx.cli.homeDir`
+     * so plugins can run the `familiar` CLI against this instance.
+     */
+    homeDir: string;
     /**
      * Absolute host path of `tmp/scratch/`. Used internally by the
      * `events.emit` wrapper to stage `event.files` under
@@ -534,6 +541,15 @@ export class HostContextImpl implements HostContext {
 
     get familiarVersion(): string {
         return readFamiliarVersion();
+    }
+
+    get cli(): FamiliarCliApi {
+        return {
+            command: process.execPath,
+            args: [...process.execArgv, ...process.argv.slice(1, 2)],
+            homeDir: this.deps.homeDir,
+            describeCommands: () => describeRegisteredCommands(),
+        };
     }
 
     get assistantName(): string {

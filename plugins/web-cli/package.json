@@ -1,0 +1,44 @@
+{
+    "name": "@getfamiliar/plugin-web-cli",
+    "type": "module",
+    "version": "0.0.1",
+    "description": "Familiar plugin: a console in the web UI that runs familiar CLI commands (no shell).",
+    "publishConfig": {
+        "access": "public"
+    },
+    "main": "build/index.js",
+    "types": "build/index.d.ts",
+    "familiar": {
+        "plugin": true,
+        "bundled": true
+    },
+    "files": [
+        "build"
+    ],
+    "engines": {
+        "node": ">=22"
+    },
+    "scripts": {
+        "build": "tsc -p tsconfig.host.json && tsc -p tsconfig.app.json && vite build",
+        "format": "biome format --write src/",
+        "format:check": "biome format src/",
+        "lint": "biome lint src/",
+        "check": "biome check src/",
+        "test": "tsx --test 'src/**/*.test.ts'"
+    },
+    "license": "MIT",
+    "dependencies": {
+        "@getfamiliar/shared": "*",
+        "@lydell/node-pty": "1.2.0-beta.19",
+        "hono": "^4.13.16"
+    },
+    "devDependencies": {
+        "@biomejs/biome": "^2.4.12",
+        "@types/node": "^22",
+        "@xterm/addon-fit": "^0.11.0",
+        "@xterm/addon-web-links": "^0.12.0",
+        "@xterm/xterm": "^6.0.0",
+        "typescript": "^6.0.3",
+        "vite": "^8.3.6"
+    }
+}

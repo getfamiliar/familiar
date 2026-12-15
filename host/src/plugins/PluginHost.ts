@@ -1334,6 +1334,7 @@ export class PluginHost {
             dataDir: this.boot.dataDir,
             workspaceDir: this.boot.workspaceDir,
             tmpDir: this.boot.tmpDir,
+            homeDir: this.boot.homeDir,
             scratchDir: this.boot.scratchDir,
             pidFile: this.boot.pidFile,
             mcp: this.mcpService,

@@ -2,6 +2,7 @@ import { createLogger, prettyStdoutStream } from "@getfamiliar/shared";
 import { defineCommand, runMain } from "citty";
 import { bootstrap, requireHomeDir } from "./Bootstrap.js";
 import { bannersCommand } from "./commands/Banners.js";
+import { registerCliCommandRoot } from "./commands/CommandTree.js";
 import { configCommand } from "./commands/Config.js";
 import { buildEventsCommand } from "./commands/Events.js";
 import { initCommand } from "./commands/Init.js";
@@ -114,6 +115,8 @@ async function main(): Promise<void> {
             ...pluginHost.buildSubCommands(),
         },
     });
+    // Plugins in the daemon (e.g. the web console) describe this tree via ctx.cli.
+    registerCliCommandRoot(root);
     runMain(root, {
         showUsage: createGroupedShowUsage(root, ROOT_COMMAND_GROUPS, PLUGINS_GROUP_TITLE),
     });

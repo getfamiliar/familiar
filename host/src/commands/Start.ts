@@ -665,6 +665,7 @@ export const startCommand = defineCommand({
                 dataDir: boot.dataDir,
                 workspaceDir: boot.workspaceDir,
                 tmpDir: boot.tmpDir,
+                homeDir: boot.homeDir,
                 scratchDir: boot.scratchDir,
                 pidFile: boot.pidFile,
                 mcp: pluginHost.mcp,

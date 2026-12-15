@@ -147,6 +147,7 @@ A plugin that has a `start` but no `stop` can't be restarted in-process, so a co
 - **`ctx.images.ensure({ name, buildContext, dockerfile?, prepare? })`** makes a plugin-owned docker image available under the daemon's image mode: built from `buildContext` (after `prepare`) in a monorepo dev run, pulled as `<registry>/<name>:<version>` and tagged `<name>` when installed. A published image needs an entry in the release workflow's image matrix ([ci-cd.md](../ci-cd.md#container-images)). Example: the browser plugin's `familiar-browser`.
 - **`ctx.web.registerTrustedProxy(...)`** makes the plugin a trusted reverse proxy of the core webserver; see [proxy-plugins.md](proxy-plugins.md).
 - **`ctx.familiarVersion`** is the version of the running familiar host.
+- **`ctx.cli`** tells how to run the `familiar` CLI of this installation as a child process: spawn `command` with `[...args, ...cliArguments]`, cwd and `FAMILIAR_HOME` = `homeDir`, never through a shell. `describeCommands()` returns the CLI's command tree (commands, options, positionals, including plugin commands), e.g. for completion. Example: the web-cli plugin's console.
 - **`ctx.scratch`** gives access to an event's scratch folder (`/scratch/<event-id>/` in the containers):
   - `addFiles` stages files.
   - `listFiles` lists the files.
