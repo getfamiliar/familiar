@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -15,29 +15,33 @@ import ora from "ora";
 import { type Bootstrap, bootstrap } from "../Bootstrap.js";
 import {
     isFamiliarPlugin,
+    PLUGINS_CONFIG_KEY,
     pluginSources,
+    readPluginWhitelist,
     resolvePluginPackageJson,
 } from "../plugins/PluginLoader.js";
+import { setConfigValue, writeConfigAtomically } from "../utils/ConfigDocument.js";
+import { lintConfigFile } from "../utils/ConfigLinter.js";
 
-/** Absolute path to the `config/plugins` whitelist for a home dir. */
-function whitelistPath(boot: Bootstrap): string {
-    return join(boot.homeDir, "config", "plugins");
-}
-
-/** Read the whitelist file's raw lines (empty array when absent). */
-function readWhitelistLines(boot: Bootstrap): string[] {
-    const path = whitelistPath(boot);
-    if (!existsSync(path)) {
-        return [];
-    }
-    return readFileSync(path, "utf8").split("\n");
-}
-
-/** The non-comment, non-blank package specifiers currently whitelisted. */
-function whitelistedPackages(lines: readonly string[]): string[] {
-    return lines
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0 && !line.startsWith("#"));
+/**
+ * Write a new plugin whitelist to `core.plugins` in `config/config.yml`,
+ * keeping the file's comments. The file is linted after the write and
+ * restored when it became invalid.
+ *
+ * @param boot Bootstrap providing the config file path.
+ * @param packages The complete new list of package specifiers.
+ * @throws Error when the config file can't be read, isn't valid YAML or
+ *   fails the lint after the write.
+ */
+function writePluginWhitelist(boot: Bootstrap, packages: readonly string[]): void {
+    const text = readFileSync(boot.configFile, "utf8");
+    const next = setConfigValue(text, PLUGINS_CONFIG_KEY, [...packages]);
+    writeConfigAtomically(boot.configFile, next, () => {
+        const result = lintConfigFile(boot.configFile);
+        if (!result.ok) {
+            throw new Error(`config.yml became invalid: ${result.errors.join("; ")}`);
+        }
+    });
 }
 
 /**
@@ -114,12 +118,12 @@ function makeLog(verbose = false): Logger {
 
 /**
  * `familiar plugins add <pkg>` — install a plugin package into the project
- * and add it to `config/plugins` so it loads on next start. A package
+ * and add it to `core.plugins` in `config/config.yml` so it loads on next start. A package
  * that's already a prebundled core plugin is installed as needed but not
  * appended (bundled plugins load automatically).
  */
 const addCommand = defineCommand({
-    meta: { name: "add", description: "Install a plugin and enable it in config/plugins" },
+    meta: { name: "add", description: "Install a plugin and enable it in core.plugins" },
     args: {
         pkg: { type: "positional", required: true, description: "npm package name" },
         verbose: {
@@ -160,19 +164,17 @@ const addCommand = defineCommand({
             const { bundled } = pluginSources(boot, log);
             if (bundled.includes(pkg)) {
                 log.info(
-                    `"${pkg}" is a prebundled core plugin; installed but not added to config/plugins`,
+                    `"${pkg}" is a prebundled core plugin; installed but not added to core.plugins`,
                 );
                 return;
             }
-            const lines = readWhitelistLines(boot);
-            if (whitelistedPackages(lines).includes(pkg)) {
-                log.info(`"${pkg}" is already listed in config/plugins`);
+            const whitelisted = readPluginWhitelist(boot.configFile);
+            if (whitelisted.includes(pkg)) {
+                log.info(`"${pkg}" is already listed in core.plugins`);
                 return;
             }
-            const body = lines.join("\n").replace(/\n+$/, "");
-            const next = `${body.length > 0 ? `${body}\n` : ""}${pkg}\n`;
-            writeFileSync(whitelistPath(boot), next);
-            log.info(`added "${pkg}" to config/plugins — it will load on next \`familiar start\``);
+            writePluginWhitelist(boot, [...whitelisted, pkg]);
+            log.info(`added "${pkg}" to core.plugins — it will load on next \`familiar start\``);
         } catch (error) {
             // runNpm has already dumped npm's full output; log a clean one-line
             // summary and exit non-zero instead of letting citty print a stack.
@@ -183,14 +185,14 @@ const addCommand = defineCommand({
 });
 
 /**
- * `familiar plugins remove <pkg>` — remove a plugin from `config/plugins`
+ * `familiar plugins remove <pkg>` — remove a plugin from `core.plugins`
  * and uninstall the package. Refuses to remove a prebundled core plugin
  * (those are managed by the `@getfamiliar/cli` meta-package, not the whitelist).
  */
 const removeCommand = defineCommand({
     meta: {
         name: "remove",
-        description: "Disable a plugin (drop from config/plugins) and uninstall it",
+        description: "Disable a plugin (drop from core.plugins) and uninstall it",
     },
     args: {
         pkg: { type: "positional", required: true, description: "npm package name" },
@@ -212,13 +214,15 @@ const removeCommand = defineCommand({
             log.warn(`"${pkg}" is a prebundled core plugin and can't be removed via the whitelist`);
             return;
         }
-        const lines = readWhitelistLines(boot);
-        const kept = lines.filter((line) => line.trim() !== pkg);
-        if (kept.length !== lines.length) {
-            writeFileSync(whitelistPath(boot), kept.join("\n"));
-            log.info(`removed "${pkg}" from config/plugins`);
-        }
         try {
+            const whitelisted = readPluginWhitelist(boot.configFile);
+            if (whitelisted.includes(pkg)) {
+                writePluginWhitelist(
+                    boot,
+                    whitelisted.filter((name) => name !== pkg),
+                );
+                log.info(`removed "${pkg}" from core.plugins`);
+            }
             await runNpm(boot, ["uninstall", pkg], { verbose, label: `Uninstalling "${pkg}"…` });
         } catch (error) {
             // runNpm has already dumped npm's full output; log a clean one-line
@@ -251,7 +255,7 @@ const listCommand = defineCommand({
             return `## ${title}\n${items.map((name) => `- ${name}`).join("\n")}\n`;
         };
         const markdown = `${section("Bundled (core, always on)", bundled)}\n${section(
-            "Whitelisted (config/plugins)",
+            "Whitelisted (core.plugins)",
             whitelisted,
         )}`;
         writeMarkdown(markdown, { raw: args.raw === true });

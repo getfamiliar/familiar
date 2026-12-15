@@ -450,3 +450,33 @@ ${extra}
         assert.ok(result.errors.some((e) => e.includes("inference.concurrency must be a mapping")));
     });
 });
+
+describe("ConfigLinter — core.plugins", () => {
+    /** Minimal config with the given `core.plugins` YAML fragment. */
+    const withPlugins = (fragment: string): string =>
+        write(`
+core:
+  postgresPassword: secret
+  defaultChatChannel: cli
+${fragment}
+inference:
+  defaultProvider: openai
+  defaultModel: gpt-5
+`);
+
+    it("accepts a list of package names", () => {
+        const result = lintConfigFile(withPlugins('  plugins:\n    - "@getfamiliar/plugin-ms365"'));
+        assert.deepEqual(result.errors, []);
+    });
+
+    it("errors on a bare string", () => {
+        const result = lintConfigFile(withPlugins("  plugins: foo"));
+        assert.equal(result.ok, false);
+        assert.ok(result.errors.some((error) => error.includes("core.plugins")));
+    });
+
+    it("errors on an empty or non-string entry", () => {
+        const result = lintConfigFile(withPlugins('  plugins: ["", 42]'));
+        assert.equal(result.errors.filter((error) => error.includes("core.plugins")).length, 2);
+    });
+});

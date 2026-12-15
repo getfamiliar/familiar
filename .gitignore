@@ -3,12 +3,12 @@ build/
 *.tsbuildinfo
 /tmp/
 .env
-config/config.yml
-config/mcp.yml
-config/secrets.key
-config/plugins
+# Everything in config/ is instance-local (credentials, keys); only the
+# example files are tracked.
+/config/*
+!/config/*.example.yml
 data/*
 /workspace/
 # Generated at publish time by scripts/sync-templates.mjs (canonical sources are
-# config/*.example.yml and config/plugins.example). Not committed.
+# config/*.example.yml). Not committed.
 host/template/

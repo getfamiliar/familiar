@@ -15,7 +15,7 @@ The host itself does **not** join the tailnet. The node runs in userspace networ
 
 ## Setup
 
-1. Add `@getfamiliar/plugin-tailscale` to `config/plugins`.
+1. Add `@getfamiliar/plugin-tailscale` to `core.plugins` in `config/config.yml`.
 2. Optionally set a device name with `familiar config set tailscale.hostname familiar`.
 3. Start the daemon (`familiar start`), or restart it if it is already running.
 4. Run `familiar tailscale login`, open the printed URL, and approve the device. The command waits and then prints the web UI URL.

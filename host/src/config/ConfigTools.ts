@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { type PluginTool, runJsonTool, ToolError } from "@getfamiliar/shared";
 import { parse } from "yaml";
+import { PLUGINS_CONFIG_KEY, pluginWhitelistOf } from "../plugins/PluginLoader.js";
 import { diffConfigLeaves, isConfigKeyWithin } from "../reload/ConfigDiff.js";
 import { RESTART_ONLY_CONFIG_KEYS, renderReloadReport } from "../reload/DaemonReloader.js";
 import { removeMapEntry, setConfigValue, writeConfigAtomically } from "../utils/ConfigDocument.js";
@@ -93,7 +94,7 @@ function buildConfigSetTool(deps: ConfigToolsDeps): PluginTool<ConfigSetArgs, ob
         description:
             "Set one value in config/config.yml at a dotted `key` (intermediate mappings are created, comments are kept). " +
             "`value` is any JSON value (string, number, boolean, array, object). The file is linted after the write and " +
-            "restored if it became invalid. core.postgresPassword is refused. Credentials (API keys, tokens) never go " +
+            "restored if it became invalid. core.postgresPassword and core.plugins are refused. Credentials (API keys, tokens) never go " +
             "here: they go into the secret store through ask_secret (the user types them into the chat UI) or " +
             "`familiar secrets set <name>` in a terminal. Does NOT apply the change: " +
             "call config_reload after your edits.",
@@ -125,6 +126,7 @@ function buildConfigSetTool(deps: ConfigToolsDeps): PluginTool<ConfigSetArgs, ob
                 } catch (err) {
                     throw new ToolError("InvalidArgument", (err as Error).message);
                 }
+                assertPluginWhitelistUnchanged(text, next);
                 writeLinted(deps.configFile, next);
                 return { key, written: true, ...restartOnlyNote(key) };
             }, callCtx.toolRunContext),
@@ -168,6 +170,7 @@ function buildConfigUnsetTool(deps: ConfigToolsDeps): PluginTool<ConfigUnsetArgs
                 } catch (err) {
                     throw new ToolError("NotFound", (err as Error).message);
                 }
+                assertPluginWhitelistUnchanged(text, next);
                 writeLinted(deps.configFile, next);
                 return { key, removed: true, ...restartOnlyNote(key) };
             }, callCtx.toolRunContext),
@@ -249,6 +252,30 @@ function requireKey(key: string | undefined): string {
         );
     }
     return trimmed;
+}
+
+/**
+ * Refuse an agent edit that changes the plugin whitelist `core.plugins`
+ * (directly or by replacing an ancestor such as `core`). Enabling a
+ * plugin runs host-side code with access to the secret store, so only the
+ * user does that, with `familiar plugins add|remove`.
+ *
+ * @param before `config.yml` content before the edit.
+ * @param after `config.yml` content after the edit.
+ * @throws ToolError `PluginWhitelistRefused` when the whitelist differs.
+ */
+function assertPluginWhitelistUnchanged(before: string, after: string): void {
+    const previous = pluginWhitelistOf(parse(before) as unknown);
+    const next = pluginWhitelistOf(parse(after) as unknown);
+    const isSame =
+        previous.length === next.length && previous.every((name, index) => name === next[index]);
+    if (isSame) {
+        return;
+    }
+    throw new ToolError(
+        "PluginWhitelistRefused",
+        `${PLUGINS_CONFIG_KEY} (the enabled plugins) is not editable by the agent: a plugin runs host-side code with access to the secret store. Ask the user to run \`familiar plugins add <package>\` or \`familiar plugins remove <package>\` in a terminal, then restart the daemon.`,
+    );
 }
 
 /**

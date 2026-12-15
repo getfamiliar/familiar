@@ -26,6 +26,7 @@ export const RESTART_ONLY_CONFIG_KEYS: readonly string[] = [
     "core.postgresPassword",
     "core.writablePaths",
     "core.logRetentionDays",
+    "core.plugins",
     "python.packages",
     "secrets.unlock",
     "secrets.provider",

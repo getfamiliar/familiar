@@ -167,6 +167,6 @@ async function requireSidecar(): Promise<void> {
         return;
     }
     throw new Error(
-        `container ${TAILSCALE_CONTAINER_NAME} is not running — start the daemon ("familiar start") with webserver.enabled: true and the tailscale plugin listed in config/plugins`,
+        `container ${TAILSCALE_CONTAINER_NAME} is not running — start the daemon ("familiar start") with webserver.enabled: true and the tailscale plugin listed in core.plugins`,
     );
 }

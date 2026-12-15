@@ -29,6 +29,19 @@ core:
   # Optional; falls back to 7 when omitted.
   logRetentionDays: 7
 
+  # Optional plugins to load, as npm package names: optional first-party
+  # plugins and any third-party plugin. Prebundled core plugins (e.g.
+  # @getfamiliar/plugin-cli-chat) load automatically and are not listed
+  # here. `familiar plugins add <package>` installs a package and adds it;
+  # `familiar plugins remove <package>` drops and uninstalls it. Changes
+  # take effect on the next daemon start.
+  # plugins:
+  #   - "@getfamiliar/plugin-featherless"
+  #   - "@getfamiliar/plugin-ms365"
+  #   - "@getfamiliar/plugin-tesla"
+  #   - "@getfamiliar/plugin-tailscale"
+  #   - "@getfamiliar/plugin-browser"
+
   # Days the record of which workspace files agent runs read with fs_read
   # (table file_reads) is kept. The memory plugin's "hot" dream criterion
   # counts the reads within this window. Optional; falls back to 14.
@@ -480,8 +493,17 @@ inference:
 #   teslaAppUserAgent: "TeslaApp/4.28.3-2167"
 #   userAgent: "Tesla/1195 CFNetwork/1388 Darwin/22.0.0"
 
+# Spotify plugin (optional; add @getfamiliar/plugin-spotify to core.plugins).
+# Controls Spotify Connect playback through the spotify_player CLI, which
+# must be installed and authenticated on the host (spotify_player
+# authenticate). All keys are optional. See plugins/spotify/README.md.
+# spotify:
+#   binary: spotify_player        # name on PATH or absolute path
+#   timeoutSeconds: 30            # per CLI call
+#   defaultDevice: Living Room    # used when nothing is active and no device is named
+
 # Tailscale plugin (optional; add @getfamiliar/plugin-tailscale to
-# config/plugins). Publishes the web UI — and nothing else of this
+# core.plugins). Publishes the web UI — and nothing else of this
 # machine — in your tailnet via a dedicated userspace node, HTTPS only.
 # Needs webserver.enabled: true and MagicDNS + HTTPS certificates in the
 # tailnet. Log in with `familiar tailscale login`. See
@@ -491,7 +513,7 @@ inference:
 #   # auth key (optional, unattended first login): `familiar secrets set tailscale/auth-key`
 
 # Browser automations plugin (optional; add @getfamiliar/plugin-browser to
-# config/plugins). Recorded, self-healing browser automations the agent
+# core.plugins). Recorded, self-healing browser automations the agent
 # runs by id. All keys are optional; see docs/config.md and
 # plugins/browser/README.md.
 # browser:

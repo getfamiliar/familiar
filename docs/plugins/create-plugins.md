@@ -74,7 +74,7 @@ Copy an existing plugin and adapt it. `plugins/tailscale/package.json` is a smal
 The fields that matter:
 
 - **`familiar.plugin: true`** is required. The loader refuses any package without it and never imports its module (`host/src/plugins/PluginLoader.ts`).
-- **`familiar.bundled: true`** makes the plugin core: always on, and shipped as a dependency of `@getfamiliar/cli`. Leave it out for optional plugins, which users enable through `config/plugins`. Don't set it before the first npm publish; see [First release](#first-release-to-npm).
+- **`familiar.bundled: true`** makes the plugin core: always on, and shipped as a dependency of `@getfamiliar/cli`. Leave it out for optional plugins, which users enable through `core.plugins` in `config/config.yml`. Don't set it before the first npm publish; see [First release](#first-release-to-npm).
 - **Internal dependencies are pinned as `"*"`.** `scripts/ci-stamp.mjs` rewrites them to the exact release version at publish time. Never write a concrete version for `@getfamiliar/*` dependencies.
 - **`version` stays at `0.0.1`.** CI stamps the real lockstep version (`0.1.<run>`). It's never committed back.
 - **`files`** must list everything the package needs at runtime. Leave out `workspace-template` / `workspace-updates` if the plugin doesn't ship them.
@@ -272,7 +272,7 @@ Build citty commands in `Commands.ts`. Human-facing output goes through `writeMa
 ## Developing locally
 
 1. Create the folder, then run `npm install` at the repo root to link the new workspace.
-2. Enable the plugin in the checkout. A bundled plugin loads automatically; an optional one needs a line with its package name in `config/plugins`.
+2. Enable the plugin in the checkout. A bundled plugin loads automatically; an optional one needs its package name in `core.plugins` in `config/config.yml`.
 3. Add its config group to `config/config.yml` and run `npm run dev -- start`. The dev launcher rebuilds stale packages before starting.
 4. Before pushing, run the same checks CI runs:
 

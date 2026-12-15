@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, join, parse as parsePath } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Logger, PluginManifest } from "@getfamiliar/shared";
+import { parse } from "yaml";
 import type { Bootstrap } from "../Bootstrap.js";
 
 /**
@@ -41,7 +42,7 @@ function readPackageJson(path: string): FamiliarPackageJson | null {
 /**
  * Whether a parsed package.json marks itself as a Familiar plugin. This is
  * the required gate: only packages with `familiar.plugin === true` are ever
- * imported, so a non-plugin package listed in `config/plugins` can't run its
+ * imported, so a non-plugin package listed in `core.plugins` can't run its
  * module top-level at host boot.
  *
  * @param pkg Parsed package.json, or null when it couldn't be read.
@@ -132,24 +133,53 @@ function discoverBundled(boot: Bootstrap, req: NodeRequire, log: Logger): string
     }
 }
 
+/** Config key of the plugin whitelist in `config/config.yml`. */
+export const PLUGINS_CONFIG_KEY = "core.plugins";
+
 /**
- * Read the `config/plugins` whitelist — one package specifier per line,
- * with `#` comments and blank lines ignored. This is the explicit,
- * third-party-friendly surface for optional plugins (any package name,
- * not just `@getfamiliar/*`). Missing file → empty list.
+ * Read the plugin whitelist `core.plugins` from `config/config.yml` — a
+ * list of package specifiers. This is the explicit, third-party-friendly
+ * surface for optional plugins (any package name, not just
+ * `@getfamiliar/*`). A missing file or key → empty list; the linter
+ * reports a malformed value, non-string entries are skipped here.
  *
- * @param boot Bootstrap providing the home dir.
+ * @param configFile Absolute path of `config/config.yml`.
  * @returns The listed package specifiers, in file order.
+ * @throws Error when the file exists but is not valid YAML.
  */
-function readWhitelist(boot: Bootstrap): string[] {
-    const path = join(boot.homeDir, "config", "plugins");
-    if (!existsSync(path)) {
+export function readPluginWhitelist(configFile: string): string[] {
+    if (!existsSync(configFile)) {
         return [];
     }
-    return readFileSync(path, "utf8")
-        .split("\n")
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0 && !line.startsWith("#"));
+    return pluginWhitelistOf(parse(readFileSync(configFile, "utf8")) as unknown);
+}
+
+/**
+ * Extract the plugin whitelist `core.plugins` from a parsed config root.
+ *
+ * @param root Parsed `config.yml` content (any shape).
+ * @returns The listed package specifiers; empty when the key is missing or malformed.
+ */
+export function pluginWhitelistOf(root: unknown): string[] {
+    const core = isMapping(root) ? root.core : undefined;
+    const list = isMapping(core) ? core.plugins : undefined;
+    if (!Array.isArray(list)) {
+        return [];
+    }
+    return list
+        .filter((entry): entry is string => typeof entry === "string")
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0);
+}
+
+/**
+ * Whether a parsed YAML value is a mapping.
+ *
+ * @param value Parsed value.
+ * @returns True for a plain object (not an array, not null).
+ */
+function isMapping(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /**
@@ -209,14 +239,14 @@ async function importPlugin(
 export interface PluginSources {
     /** Prebundled core plugin package names (always on). */
     readonly bundled: string[];
-    /** Optional/third-party package names from the `config/plugins` whitelist. */
+    /** Optional/third-party package names from the `core.plugins` whitelist. */
     readonly whitelisted: string[];
 }
 
 /**
  * Collect the plugin package names from both sources without importing
  * them — the prebundled core set ({@link discoverBundled}) and the
- * `config/plugins` whitelist ({@link readWhitelist}). Used by
+ * `core.plugins` whitelist ({@link readPluginWhitelist}). Used by
  * {@link loadPlugins} and by `familiar plugins list`.
  *
  * @param boot Bootstrap providing the home dir.
@@ -225,13 +255,16 @@ export interface PluginSources {
  */
 export function pluginSources(boot: Bootstrap, log: Logger): PluginSources {
     const req = createRequire(pathToFileURL(join(boot.homeDir, "package.json")));
-    return { bundled: discoverBundled(boot, req, log), whitelisted: readWhitelist(boot) };
+    return {
+        bundled: discoverBundled(boot, req, log),
+        whitelisted: readPluginWhitelist(boot.configFile),
+    };
 }
 
 /**
  * Load the active plugins for this project. The active set is the union
  * of the prebundled core plugins ({@link discoverBundled}) and the
- * `config/plugins` whitelist ({@link readWhitelist}), resolved and
+ * `core.plugins` whitelist ({@link readPluginWhitelist}), resolved and
  * imported from the project's node_modules and deduped by manifest id.
  *
  * Replaces the former static `Registry.ts` array: plugin-ness is no

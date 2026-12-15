@@ -97,6 +97,7 @@ export function lintConfigFile(path: string): ConfigLintResult {
     optionalString(config, ASSISTANT_NAME_CONFIG_KEY, warnings);
     lintAssistantAvatar(config, warnings);
     optionalStringOrStringList(config, "core.writablePaths", warnings);
+    lintPluginWhitelist(config, errors);
     optionalPipRequirements(config, "python.packages", errors);
     optionalNonNegativeInt(config, "inference.maxRetries", warnings);
     optionalBool(config, "inference.captureModelHttpRequestBodies", warnings);
@@ -233,6 +234,32 @@ function lintInferenceAliases(root: Record<string, unknown>, errors: string[]): 
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Validate the plugin whitelist `core.plugins`, when present: a list of
+ * non-empty package names. A malformed value is an **error** — the plugin
+ * loader would silently skip it, leaving the user's plugins off.
+ *
+ * @param root Parsed config root.
+ * @param errors Error sink.
+ */
+function lintPluginWhitelist(root: Record<string, unknown>, errors: string[]): void {
+    const value = readPath(root, "core.plugins");
+    if (value === undefined || value === null) {
+        return;
+    }
+    if (!Array.isArray(value)) {
+        errors.push(`core.plugins must be a list of npm package names (got ${describe(value)}).`);
+        return;
+    }
+    for (const entry of value) {
+        if (typeof entry !== "string" || entry.trim().length === 0) {
+            errors.push(
+                `core.plugins: every entry must be a non-empty package name (got ${describe(entry)}).`,
+            );
+        }
+    }
 }
 
 /**

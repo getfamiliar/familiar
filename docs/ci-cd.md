@@ -95,9 +95,9 @@ Every command except `init` (and `--help`/`--version`) requires an initialized h
 Plugins are npm packages that add capabilities (event sources, tools, model providers). The active set for an instance is the **union** of two sources:
 
 1. **Prebundled core plugins** — always on, shipped as dependencies of the `@getfamiliar/cli` meta-package, no configuration required.
-2. **Whitelisted plugins** — everything else, listed one per line in `config/plugins`.
+2. **Whitelisted plugins** — everything else, listed in `core.plugins` in `config/config.yml`.
 
-There is no name-pattern magic: a plugin is active because it is bundled or because it is named in the whitelist. Any package — first-party or third-party, under any npm scope — becomes a plugin by adding its name to `config/plugins`.
+There is no name-pattern magic: a plugin is active because it is bundled or because it is named in the whitelist. Any package — first-party or third-party, under any npm scope — becomes a plugin by adding its name to `core.plugins`.
 
 ### Core vs. optional
 
@@ -118,21 +118,23 @@ The current split:
 | --- | --- |
 | `cli-chat`, `memory`, `telegram`, `whatsapp`, `transcribe-whisper`, `web-ui`, `web-chat`, `gpt-voice` | `featherless`, `ms365`, `tesla`, `tailscale` |
 
-### `config/plugins`
+### `core.plugins`
 
-A plain, line-oriented file. Blank lines and `#` comments are ignored; every other line is a package specifier.
+A list of package specifiers in `config/config.yml`. Changes take effect on the next daemon start (`familiar config reload` reports them as "daemon restart required"); the agent's config tools refuse to change the list.
 
-```
-# Optional plugins for this instance (core plugins load automatically).
-@getfamiliar/plugin-featherless
-@getfamiliar/plugin-ms365
+```yaml
+core:
+  # Optional plugins for this instance (core plugins load automatically).
+  plugins:
+    - "@getfamiliar/plugin-featherless"
+    - "@getfamiliar/plugin-ms365"
 ```
 
 ### Managing plugins
 
 ```bash
-familiar plugins add @getfamiliar/plugin-featherless   # npm-installs it and adds the line
-familiar plugins remove @getfamiliar/plugin-ms365      # drops the line and uninstalls
+familiar plugins add @getfamiliar/plugin-featherless   # npm-installs it and adds it to core.plugins
+familiar plugins remove @getfamiliar/plugin-ms365      # drops it from core.plugins and uninstalls
 familiar plugins list                                  # shows core + whitelisted
 ```
 
@@ -218,7 +220,7 @@ Every release still produces a `<version>` tag for every image (so the host, whi
 - adds a `repository` field (required for npm provenance),
 - and, for the `@getfamiliar/cli` meta-package, injects the bundled plugins as pinned dependencies and writes the generated `familiar.bundledPlugins` list — all derived from each plugin's `familiar.bundled` flag.
 
-`scripts/sync-templates.mjs` copies the canonical `config/*.example.yml` and `config/plugins.example` into `host/template/` so the published `@getfamiliar/host` package carries everything `familiar init` needs. That directory is generated at publish time and is not committed. The core workspace template (`host/workspace-template/`) and update notes (`host/workspace-updates/`) ship with the package directly; see [workspace-updates.md](workspace-updates.md).
+`scripts/sync-templates.mjs` copies the canonical `config/*.example.yml` into `host/template/` so the published `@getfamiliar/host` package carries everything `familiar init` needs. That directory is generated at publish time and is not committed. The core workspace template (`host/workspace-template/`) and update notes (`host/workspace-updates/`) ship with the package directly; see [workspace-updates.md](workspace-updates.md).
 
 ### Versioning scheme
 
@@ -232,7 +234,7 @@ Contributors work from a checkout via `npm run dev -- <subcommand>`, which:
 - forces `FAMILIAR_IMAGE_MODE=build` (a checkout has the Dockerfiles and build context),
 - rebuilds `shared`, `host`, and the plugins when their sources change, then dispatches to the host CLI.
 
-In this mode the core plugin set is read directly from each `plugins/*/package.json` `familiar.bundled` flag, and optional plugins are enabled via the checkout's `config/plugins`. Everything else — the daemon, watchers, agent runtime — behaves exactly as in an installed instance.
+In this mode the core plugin set is read directly from each `plugins/*/package.json` `familiar.bundled` flag, and optional plugins are enabled via `core.plugins` in the checkout's `config/config.yml`. Everything else — the daemon, watchers, agent runtime — behaves exactly as in an installed instance.
 
 ### Repository layout relevant to releases
 

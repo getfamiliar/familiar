@@ -6,7 +6,7 @@ An automation can read information, fetch files and change something. Every run 
 
 ## Enabling
 
-Add the package to `config/plugins` and restart the daemon (or `familiar config reload`). The first start builds the `familiar-browser` image (dev) or pulls it (installed). Settings are in [`docs/config.md`](../../docs/config.md#browser-automations). The web UI gets a menu item **Browser**.
+Add the package to `core.plugins` in `config/config.yml` and restart the daemon. The first start builds the `familiar-browser` image (dev) or pulls it (installed). Settings are in [`docs/config.md`](../../docs/config.md#browser-automations). The web UI gets a menu item **Browser**.
 
 ## Recording
 

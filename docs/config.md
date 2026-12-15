@@ -8,7 +8,7 @@ The file is a YAML mapping of top-level groups:
 
 | Group | Owner | Content |
 | --- | --- | --- |
-| `core` | platform | Postgres password, default chat channel, `autoUpdate`, log retention, timezone, agent step timeout, tool knobs, `writablePaths`. |
+| `core` | platform | Postgres password, default chat channel, `autoUpdate`, log retention, timezone, agent step timeout, tool knobs, `writablePaths`, `plugins` (the optional plugins to load, managed with `familiar plugins add|remove`). |
 | `avatar` | platform | The assistant's identity: `name` and its face, one key per avatar option (see below). |
 | `inference` | platform | `defaultProvider`, `defaultModel`, `aliases`, retries, context management, debug captures. The API keys live in the secret store (`inference/keys/<provider>`, see [`docs/secrets.md`](secrets.md)). |
 | `mail` / `calendar` | platform | Cross-provider safety knobs (`allowSend`, `recipientWhitelist`, `allowAttendees`, `emitEventsInDev`). |
@@ -42,7 +42,7 @@ The platform minimum (`core.postgresPassword`, `core.defaultChatChannel`, `infer
 - **`familiar config set <key> [value]`** writes one value, keeping comments. The value is parsed as YAML (`true`, `42`, `[a, b]`); omit it to be prompted. `core.postgresPassword` is always prompted with hidden input (a value on the command line is refused, so it never lands in the shell history). Credentials go into the secret store instead: `familiar secrets set <name>`. The file is linted after the write and restored when invalid. Afterwards the command offers to reload the running daemon.
 - **Through the agent** (privileged runs, tool group `config`):
   - `config_get({key?})` — the file as on disk (or one subtree), the Postgres password masked; `pendingReload` lists keys that differ from what the daemon currently uses, `restartOnly` the keys that need a daemon restart.
-  - `config_set({key, value})` — one value; refused for `core.postgresPassword`.
+  - `config_set({key, value})` — one value; refused for `core.postgresPassword` and for changes to `core.plugins` (enabling a plugin runs host-side code with secret access, so only the user does it with `familiar plugins add|remove`).
   - `config_unset({key})` — removes a key (and its subtree), so the default applies.
   - `config_reload()` — applies `config.yml` and `mcp.yml` (see below) and returns a report.
   - The `mcp_*` tools edit `mcp.yml` — see [`docs/mcp.md`](mcp.md#agent-tools).
@@ -72,6 +72,7 @@ These keys are baked in at daemon start. A reload reports a change to them as "d
 | `core.postgresPassword` | Bound into the running postgres container and connections. |
 | `core.writablePaths` | Applied by the agent container's root entrypoint (file permissions). |
 | `core.logRetentionDays` | Bound into the open log streams. |
+| `core.plugins` | The plugin set is loaded once at daemon start. |
 | `python.packages` | Baked into the agent image. |
 | `secrets.unlock`, `secrets.provider` | Decide how the daemon obtains the data key at start. Changing the mode also needs `familiar secrets rewrap` (see [`docs/secrets.md`](secrets.md)). |
 
