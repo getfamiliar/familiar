@@ -184,6 +184,7 @@ async function main(): Promise<void> {
             log,
             toolCallBus: new ToolCallBus(connection),
             handlerPath: handler.relativePath,
+            isolated: handler.header.isolated === true,
         });
         const toolNames = Object.keys(tools);
 
@@ -195,12 +196,15 @@ async function main(): Promise<void> {
             preloadedSkills,
             eventId: DRY_RUN_EVENT_ID,
             listBanners: () => bannerBus.listActive(),
-            plugins: {
-                bastionUrl,
-                bastionToken,
-                run: { dryRun: input },
-                log,
-            },
+            plugins:
+                handler.header.isolated === true
+                    ? null
+                    : {
+                          bastionUrl,
+                          bastionToken,
+                          run: { dryRun: input },
+                          log,
+                      },
             shouldResolveAllCore: true,
         });
 

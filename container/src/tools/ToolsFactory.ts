@@ -22,7 +22,7 @@ import { asSchema, type Tool, type ToolSet } from "ai";
 import type { ChatManager } from "../chat/ChatManager.js";
 import { buildBannerCreateTool, buildBannerListTool, buildBannerRemoveTool } from "./banners.js";
 import { buildBashTool } from "./bash.js";
-import { buildFsTools, type RecordFileRead } from "./fs.js";
+import { buildFsTools, buildIsolatedFsReadTool, type RecordFileRead } from "./fs.js";
 import { buildGetScheduledSubagentsTool } from "./getScheduledSubagents.js";
 import { buildScheduleSubagentTool } from "./scheduleSubagent.js";
 import { buildSendChatTool } from "./sendChat.js";
@@ -283,6 +283,13 @@ export interface ToolsFactoryContext {
     /** How many recent non-error runs the heuristic scans; see default. */
     readonly toolHeuristicRunWindow?: number;
     /**
+     * Quarantine mode (`isolated: true` in the handler frontmatter, see
+     * `HandlerFile.ts`): the run gets exactly its `tools:` — no
+     * discovery meta-tools, no heuristic preload — and of the container
+     * built-ins only an `fs_read` confined to its own scratch directory.
+     */
+    readonly isolated?: boolean;
+    /**
      * Route for `approval`-level tools: the host's approval gate, which
      * asks the user, parks the run until the decision and executes the
      * tool itself. Absent (tests, catalog paths) ⇒ approval tools refuse.
@@ -343,80 +350,12 @@ export class ToolsFactory {
      * (feeding the heuristic) and its description is clamped.
      */
     static async build(context: ToolsFactoryContext = {}): Promise<ToolSet> {
-        const systemTools: ToolSet = {};
         const toolRunContext = context.toolRunContext ?? FALLBACK_TOOL_RUN_CONTEXT;
         const scope = resolveNamespaceScope(context);
-        if (context.chat && context.eventId) {
-            systemTools.send_chat = buildSendChatTool(
-                context.chat,
-                context.eventId,
-                toolRunContext,
-            );
-        }
-        if (context.bus && context.parent && context.waitForSubagent) {
-            systemTools.start_subagent = buildStartSubagentTool(
-                context.bus,
-                context.parent,
-                context.waitForSubagent,
-                toolRunContext,
-                scope.originTopic,
-            );
-        }
-        if (context.scheduledSubagentBus && context.parent && context.timezone) {
-            if (context.bus) {
-                systemTools.schedule_subagent = buildScheduleSubagentTool(
-                    context.bus,
-                    context.scheduledSubagentBus,
-                    context.parent,
-                    context.timezone,
-                    toolRunContext,
-                    scope.originTopic,
-                );
-            }
-            systemTools.unschedule_subagent = buildUnscheduleSubagentTool(
-                context.scheduledSubagentBus,
-                toolRunContext,
-            );
-            systemTools.get_scheduled_subagents = buildGetScheduledSubagentsTool(
-                context.scheduledSubagentBus,
-                context.timezone,
-                toolRunContext,
-            );
-        }
-        if (context.bannerBus && context.parent && context.timezone) {
-            systemTools.banner_create = buildBannerCreateTool(
-                context.bannerBus,
-                context.parent,
-                context.timezone,
-                toolRunContext,
-            );
-            systemTools.banner_remove = buildBannerRemoveTool(context.bannerBus, toolRunContext);
-            systemTools.banner_list = buildBannerListTool(
-                context.bannerBus,
-                context.timezone,
-                toolRunContext,
-            );
-        }
-        if (context.parent) {
-            // Filesystem tools are always available; the writing tools
-            // (fs_write / fs_str_replace / fs_append) consult
-            // `parent.privileged` internally to gate everything outside
-            // core.writablePaths / scratch, so every agentrun can read but
-            // only privileged runs modify protected paths.
-            Object.assign(
-                systemTools,
-                buildFsTools(
-                    context.parent,
-                    toolRunContext,
-                    context.contextLimit,
-                    buildFileReadRecorder(context),
-                ),
-            );
-            // The bash tool lives in its own opt-in `bash` group (handlers
-            // request it via `tools: bash`). Privileged runs run as `priv`,
-            // non-privileged drop to `unpriv`; the OS enforces the boundary.
-            systemTools.bash = buildBashTool(context.parent, toolRunContext, context.log);
-        }
+        const systemTools =
+            context.isolated === true
+                ? buildIsolatedSystemTools(context, toolRunContext)
+                : buildSystemTools(context, toolRunContext, scope);
 
         const mcpTools = context.mcpTools ?? {};
         const pluginTools = context.pluginTools ?? {};
@@ -523,6 +462,12 @@ export class ToolsFactory {
             }
         }
 
+        // An isolated run gets exactly its `tools:`: no heuristic preload
+        // and no discovery meta-tools, which would reach the whole pool.
+        if (context.isolated === true) {
+            return out;
+        }
+
         // Heuristic auto-load: this handler's recently-used tools, most-
         // used first, filling the tool-definition token budget left over
         // after the guaranteed set. Never overrides an already-loaded key.
@@ -622,6 +567,118 @@ export class ToolsFactory {
 async function readRawInputSchema(tool: Tool): Promise<object> {
     const resolved = await Promise.resolve(asSchema(tool.inputSchema).jsonSchema);
     return resolved as object;
+}
+
+/**
+ * The container built-ins of a regular run: chat, subagent, scheduling,
+ * banner, filesystem and bash tools, each registered when its
+ * dependencies are in the context.
+ *
+ * @param context The factory context.
+ * @param toolRunContext Per-call runner context.
+ * @param scope The run's namespace scope (origin handed to subagent tools).
+ * @returns The built-ins.
+ */
+function buildSystemTools(
+    context: ToolsFactoryContext,
+    toolRunContext: ToolRunContext,
+    scope: NamespaceScope,
+): ToolSet {
+    const systemTools: ToolSet = {};
+    if (context.chat && context.eventId) {
+        systemTools.send_chat = buildSendChatTool(context.chat, context.eventId, toolRunContext);
+    }
+    if (context.bus && context.parent && context.waitForSubagent) {
+        systemTools.start_subagent = buildStartSubagentTool(
+            context.bus,
+            context.parent,
+            context.waitForSubagent,
+            toolRunContext,
+            scope.originTopic,
+        );
+    }
+    if (context.scheduledSubagentBus && context.parent && context.timezone) {
+        if (context.bus) {
+            systemTools.schedule_subagent = buildScheduleSubagentTool(
+                context.bus,
+                context.scheduledSubagentBus,
+                context.parent,
+                context.timezone,
+                toolRunContext,
+                scope.originTopic,
+            );
+        }
+        systemTools.unschedule_subagent = buildUnscheduleSubagentTool(
+            context.scheduledSubagentBus,
+            toolRunContext,
+        );
+        systemTools.get_scheduled_subagents = buildGetScheduledSubagentsTool(
+            context.scheduledSubagentBus,
+            context.timezone,
+            toolRunContext,
+        );
+    }
+    if (context.bannerBus && context.parent && context.timezone) {
+        systemTools.banner_create = buildBannerCreateTool(
+            context.bannerBus,
+            context.parent,
+            context.timezone,
+            toolRunContext,
+        );
+        systemTools.banner_remove = buildBannerRemoveTool(context.bannerBus, toolRunContext);
+        systemTools.banner_list = buildBannerListTool(
+            context.bannerBus,
+            context.timezone,
+            toolRunContext,
+        );
+    }
+    if (context.parent) {
+        // Filesystem tools are always available; the writing tools
+        // (fs_write / fs_str_replace / fs_append) consult
+        // `parent.privileged` internally to gate everything outside
+        // core.writablePaths / scratch, so every agentrun can read but
+        // only privileged runs modify protected paths.
+        Object.assign(
+            systemTools,
+            buildFsTools(
+                context.parent,
+                toolRunContext,
+                context.contextLimit,
+                buildFileReadRecorder(context),
+            ),
+        );
+        // The bash tool lives in its own opt-in `bash` group (handlers
+        // request it via `tools: bash`). Privileged runs run as `priv`,
+        // non-privileged drop to `unpriv`; the OS enforces the boundary.
+        systemTools.bash = buildBashTool(context.parent, toolRunContext, context.log);
+    }
+
+    return systemTools;
+}
+
+/**
+ * The container built-ins of an isolated run: only `fs_read`, confined
+ * to the run's own scratch directory. Everything else (chat, subagents,
+ * banners, workspace files, bash) would be a way out of the quarantine.
+ *
+ * @param context The factory context.
+ * @param toolRunContext Per-call runner context.
+ * @returns The built-ins.
+ */
+function buildIsolatedSystemTools(
+    context: ToolsFactoryContext,
+    toolRunContext: ToolRunContext,
+): ToolSet {
+    if (context.parent === undefined) {
+        return {};
+    }
+    return {
+        fs_read: buildIsolatedFsReadTool(
+            context.parent.eventId,
+            toolRunContext,
+            context.contextLimit,
+        ),
+    };
 }
 
 /** Handler and lineage origin of a run, as the namespace filter sees them. */

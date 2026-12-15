@@ -248,6 +248,7 @@ export interface AgentRunnerContext {
         offloadTokenThreshold: number,
         handlerPath: string,
         contextLimit: number | undefined,
+        isolated: boolean,
     ) => Promise<ToolSet>;
     /**
      * Suspend the current run until the named child agentrun (and
@@ -435,6 +436,7 @@ export class AgentRunner {
             offloadTokenThreshold,
             handler.relativePath,
             modelMetaData?.contextLimit,
+            handler.header.isolated === true,
         );
         const toolNames = Object.keys(tools);
         const toolList =
@@ -455,12 +457,17 @@ export class AgentRunner {
             preloadedSkills,
             eventId: ctx.row.eventId,
             listBanners: ctx.listBanners,
-            plugins: {
-                bastionUrl: requireConfig<string>("bastionUrl"),
-                bastionToken: requireConfig<string>("bastionToken"),
-                run: { eventId: ctx.row.eventId, agentrunId: ctx.row.id },
-                log: ctx.log,
-            },
+            // An isolated run gets no plugin prompt content: appenders and
+            // plugin placeholders may carry personal context.
+            plugins:
+                handler.header.isolated === true
+                    ? null
+                    : {
+                          bastionUrl: requireConfig<string>("bastionUrl"),
+                          bastionToken: requireConfig<string>("bastionToken"),
+                          run: { eventId: ctx.row.eventId, agentrunId: ctx.row.id },
+                          log: ctx.log,
+                      },
         });
         for (const warning of promptParts.warnings) {
             ctx.log.warn(`prompt template: ${warning}`);

@@ -126,6 +126,18 @@ export interface HandlerFileHeader {
      * {@link handlerSerialKey}.
      */
     readonly serial?: boolean | string;
+    /**
+     * Quarantine mode for handlers that read untrusted content (the
+     * research plugin's `research/run.md`). `true` gives the run exactly
+     * the tools its `tools:` names — no `tool_list` / `tool_call` /
+     * `tool_describe`, no heuristic preload, of the container built-ins
+     * only `fs_read` and that confined to the run's own
+     * `/scratch/<event-id>/` — and no plugin prompt content (appenders,
+     * plugin placeholders). Requires an explicit `tools:` and a
+     * `systemPrompt` other than `default`, since `PROMPT.md` pulls in
+     * `SOUL.md`, banners and other personal context. Default `false`.
+     */
+    readonly isolated?: boolean;
 }
 
 /** Pair returned by the parser before defaults are applied. */
@@ -376,7 +388,9 @@ function parseHandler(filePath: string, source: string): DeclaredFile {
         toolCallOffloadingLimit: optionalPositiveInteger(filePath, raw, "toolCallOffloadingLimit"),
         skills: optionalSkillIds(filePath, raw),
         serial: optionalSerial(filePath, raw),
+        isolated: optionalBoolean(filePath, raw, "isolated"),
     };
+    assertIsolationRequirements(filePath, header);
 
     return { header, body };
 }
@@ -403,8 +417,39 @@ function mergeDefaults(
             declared.toolCallOffloadingLimit ?? defaults.toolCallOffloadingLimit,
         skills: declared.skills ?? defaults.skills,
         serial: declared.serial ?? defaults.serial,
+        // Never defaulted: isolation is a property of one handler file.
+        isolated: declared.isolated,
     };
 }
+
+/**
+ * Refuse an `isolated: true` handler that would leak context into the
+ * quarantined run: without an explicit `tools:` it would get the
+ * implicit `core` group, and the default `PROMPT.md` embeds `SOUL.md`,
+ * banners and the skill list.
+ *
+ * @param filePath Handler path, for error messages.
+ * @param header The declared header.
+ * @throws When an isolated handler lacks `tools:` or uses the default template.
+ */
+function assertIsolationRequirements(filePath: string, header: HandlerFileHeader): void {
+    if (header.isolated !== true) {
+        return;
+    }
+    if (header.tools === undefined || header.tools.length === 0) {
+        throw new Error(
+            `${filePath}: an isolated handler must list its tools explicitly in "tools:" (it never gets the implicit core group)`,
+        );
+    }
+    if (header.systemPrompt === undefined || header.systemPrompt === DEFAULT_SYSTEM_PROMPT) {
+        throw new Error(
+            `${filePath}: an isolated handler needs "systemPrompt: none" or its own template — the default PROMPT.md embeds SOUL.md, banners and other personal context`,
+        );
+    }
+}
+
+/** `systemPrompt` value selecting the workspace-root `PROMPT.md`. */
+const DEFAULT_SYSTEM_PROMPT = "default";
 
 export function optionalString(
     filePath: string,

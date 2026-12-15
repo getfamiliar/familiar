@@ -311,23 +311,26 @@ function buildFsReadTool(
     ctx: ToolRunContext,
     contextLimit: number | undefined,
     recordRead: RecordFileRead | undefined,
+    confineToEventId?: string,
 ): Tool<FileReadInput, string> {
     const tokenBudget = fileReadTokenBudget(ctx, contextLimit);
     return tool<FileReadInput, string, NoToolContext>({
         description:
-            "Read a chunk of a file as UTF-8. Paths are workspace-relative " +
-            "(`SOUL.md`, `people/anna.md`); absolute paths under " +
-            "`/scratch/<event-id>/...` are also accepted, for per-event files " +
-            "(e.g. mail attachments, offloaded tool results) shared with MCP " +
-            "tools. Returns a header line of the form " +
-            "`<file: PATH, bytes A-B of TOTAL[, truncated]>` followed by a " +
-            "newline and the raw file content. When the header ends in " +
-            "`, truncated`, call again with `offset: <B + 1>` to read the " +
-            "next chunk. The header names the total size, so for a large file " +
-            "you can request the remaining chunks in parallel in one step " +
-            "(one call per offset) instead of one after the other. " +
-            "For searching very large files (e.g. offloaded tool " +
-            "results), prefer `fs_grep` over walking the file with `fs_read`.",
+            confineToEventId !== undefined
+                ? isolatedFsReadDescription(confineToEventId)
+                : "Read a chunk of a file as UTF-8. Paths are workspace-relative " +
+                  "(`SOUL.md`, `people/anna.md`); absolute paths under " +
+                  "`/scratch/<event-id>/...` are also accepted, for per-event files " +
+                  "(e.g. mail attachments, offloaded tool results) shared with MCP " +
+                  "tools. Returns a header line of the form " +
+                  "`<file: PATH, bytes A-B of TOTAL[, truncated]>` followed by a " +
+                  "newline and the raw file content. When the header ends in " +
+                  "`, truncated`, call again with `offset: <B + 1>` to read the " +
+                  "next chunk. The header names the total size, so for a large file " +
+                  "you can request the remaining chunks in parallel in one step " +
+                  "(one call per offset) instead of one after the other. " +
+                  "For searching very large files (e.g. offloaded tool " +
+                  "results), prefer `fs_grep` over walking the file with `fs_read`.",
         inputSchema: jsonSchema<FileReadInput>({
             type: "object",
             additionalProperties: false,
@@ -362,6 +365,9 @@ function buildFsReadTool(
             const p = params.path;
             const offset1 = Math.max(1, params.offset ?? 1);
             const absolute = resolveWorkspacePath(p);
+            if (confineToEventId !== undefined) {
+                await assertInOwnScratch(absolute, confineToEventId);
+            }
 
             let stat: Awaited<ReturnType<typeof fs.stat>>;
             try {
@@ -430,6 +436,70 @@ function buildFsReadTool(
             return header + content;
         },
     });
+}
+
+/**
+ * `fs_read` description for isolated runs, which may only read their own
+ * scratch directory.
+ *
+ * @param eventId The run's event id.
+ * @returns The description.
+ */
+function isolatedFsReadDescription(eventId: string): string {
+    return (
+        `Read a chunk of a file in this run's scratch directory ${SCRATCH_ROOT}/${eventId}/ as UTF-8 ` +
+        "(e.g. a long page another tool saved there). Nothing else is readable. Returns a header line " +
+        "`<file: PATH, bytes A-B of TOTAL[, truncated]>` followed by the raw content. When the header " +
+        "ends in `, truncated`, call again with `offset: <B + 1>`; use `limit` to read only as much as you need."
+    );
+}
+
+/**
+ * Refuse a read outside the run's own scratch directory (isolated runs).
+ * Checks the resolved real path too, so a symlink in scratch cannot point
+ * into the workspace.
+ *
+ * @param absolute Normalized absolute path.
+ * @param eventId The run's event id.
+ * @throws {ToolError} `PermissionDenied` outside `/scratch/<eventId>/`.
+ */
+async function assertInOwnScratch(absolute: string, eventId: string): Promise<void> {
+    const refusal = new ToolError(
+        "PermissionDenied",
+        `this run may only read files in its own scratch directory ${SCRATCH_ROOT}/${eventId}/ (got ${absolute})`,
+    );
+    if (!isInOwnScratchDir(absolute, eventId)) {
+        throw refusal;
+    }
+    let real: string;
+    try {
+        real = await fs.realpath(absolute);
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+            return; // the stat below reports FileNotFound
+        }
+        throw err;
+    }
+    if (!isInOwnScratchDir(real, eventId)) {
+        throw refusal;
+    }
+}
+
+/**
+ * `fs_read` for isolated runs: reads only the run's own
+ * `/scratch/<eventId>/` (see `isolated` in `HandlerFile.ts`).
+ *
+ * @param eventId The run's event id.
+ * @param ctx Its tool context.
+ * @param contextLimit The model's context window in tokens, `undefined` when unknown.
+ * @returns The tool.
+ */
+export function buildIsolatedFsReadTool(
+    eventId: string,
+    ctx: ToolRunContext,
+    contextLimit?: number,
+): Tool<FileReadInput, string> {
+    return buildFsReadTool(ctx, contextLimit, undefined, eventId);
 }
 
 interface FileWriteInput {

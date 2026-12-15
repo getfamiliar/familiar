@@ -1044,7 +1044,13 @@ export class AgentrunScheduler {
             row,
             signal: active.abortController.signal,
             waitForSubagent,
-            buildTools: async (tools, offloadTokenThreshold, handlerPath, contextLimit) => {
+            buildTools: async (
+                tools,
+                offloadTokenThreshold,
+                handlerPath,
+                contextLimit,
+                isolated,
+            ) => {
                 const toolRunContext = buildContainerToolRunContext(
                     row.eventId,
                     offloadTokenThreshold,
@@ -1093,6 +1099,7 @@ export class AgentrunScheduler {
                     fileReadBus,
                     handlerPath,
                     contextLimit,
+                    isolated,
                     maxToolDescriptionChars,
                     toolDefinitionsContextFraction,
                     toolHeuristicRunWindow,
