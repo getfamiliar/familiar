@@ -384,7 +384,9 @@ function ChatMessage({
                     <StoredFiles files={files} align="end" />
                     {text.trim() !== "" && (
                         <Bubble align="end" variant="muted">
-                            <BubbleContent className="text-base whitespace-pre-wrap">{text}</BubbleContent>
+                            <BubbleContent className="text-base whitespace-pre-wrap">
+                                {text}
+                            </BubbleContent>
                         </Bubble>
                     )}
                     <MessageFooter className="px-0">{formatTime(message.createdAt)}</MessageFooter>
