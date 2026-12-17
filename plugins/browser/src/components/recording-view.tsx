@@ -284,7 +284,7 @@ export function RecordingView({
             </div>
             {control.available && !finished && (
                 <DirectControlCard
-                    isRenewing={isRenewing}
+                    purpose={state.purpose}
                     onStart={() => {
                         setIsZoomed(false);
                         sendMessage({ type: "control-start" });
@@ -677,18 +677,20 @@ function ResultPreview({
 
 /**
  * The offer to steer the browser by hand (log in, solve a captcha): at the
- * start of a recording, or as the whole point of renewing the access.
+ * start of a recording or an import, or as the whole point of renewing the
+ * access.
  *
  * @param props.onStart Take control.
- * @param props.isRenewing The session renews an automation's access.
+ * @param props.purpose What the session is for.
  */
 function DirectControlCard({
     onStart,
-    isRenewing,
+    purpose,
 }: {
     readonly onStart: () => void;
-    readonly isRenewing: boolean;
+    readonly purpose: RecordingState["purpose"];
 }) {
+    const isRenewing = purpose === "renew";
     return (
         <div className="mt-3 flex flex-col gap-2 rounded-lg border border-sky-500/50 bg-sky-500/10 p-3">
             <span className="flex items-center gap-2 text-sm font-medium">
@@ -700,7 +702,9 @@ function DirectControlCard({
             <span className="text-xs text-muted-foreground">
                 {isRenewing
                     ? "Take control of the browser: your clicks and keys go straight to it. Get to the page the automation needs, then stop direct control — a check starting like the next run tells right away whether it works again."
-                    : "Take control of the browser: your clicks and keys go straight to it. The recording starts on the page where you stop, and the login stays in this automation's browser profile for every run. Only possible now, before the first instruction."}
+                    : purpose === "import"
+                      ? "Take control of the browser: your clicks and keys go straight to it. The login stays in this automation's browser profile for every run; nothing of it is written into the script."
+                      : "Take control of the browser: your clicks and keys go straight to it. The recording starts on the page where you stop, and the login stays in this automation's browser profile for every run. Only possible now, before the first instruction."}
             </span>
             <Button type="button" variant="outline" className="self-start" onClick={onStart}>
                 <MousePointerClick /> Take control of the browser

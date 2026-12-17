@@ -282,6 +282,69 @@ describe("importing an exported automation", () => {
         await recording.discard();
     });
 
+    it("asks for the imported secrets right away and returns to ready", async () => {
+        const { deps } = fakeDeps({});
+        const recording = await new RecordingService(deps).importAutomation("billing", exported());
+        const inner = recording as unknown as RecordingInternals & {
+            askImportSecrets(): Promise<void>;
+        };
+        inner.status = "ready";
+
+        const asking = inner.askImportSecrets();
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(inner.status, "waiting-input");
+        assert.equal(inner.pendingInput?.variable, "password");
+        assert.equal(inner.pendingInput?.secretKind, "password");
+        assert.equal(recording.state().directControl.available, false);
+        assert.equal(await recording.submitInput(inner.pendingInput.requestId, "typed"), true);
+        await asking;
+
+        assert.equal(inner.status, "ready");
+        assert.equal(inner.pendingInput, undefined);
+        await recording.discard();
+    });
+
+    it("keeps direct control after the first instruction only for a gated script without a passed run", async () => {
+        const { deps } = fakeDeps({});
+        const service = new RecordingService(deps);
+        const gated = await service.importAutomation("billing", exported());
+        const inner = gated as unknown as RecordingInternals & {
+            say(role: string, text: string): void;
+            lastFullRun: unknown;
+        };
+        inner.status = "ready";
+        inner.say("user", "run it");
+        assert.equal(gated.state().directControl.available, true);
+        inner.lastFullRun = { version: 1, result: "ok", files: [] };
+        assert.equal(gated.state().directControl.available, false);
+
+        const now = new Date().toISOString();
+        const plain = await service.importAutomation(
+            "plain",
+            parseExport(
+                JSON.parse(
+                    JSON.stringify(
+                        toExport({
+                            ...DRAFT,
+                            version: 1,
+                            createdAt: now,
+                            updatedAt: now,
+                            changeReason: "created",
+                        }),
+                    ),
+                ),
+            ),
+        );
+        const plainInner = plain as unknown as RecordingInternals & {
+            say(role: string, text: string): void;
+        };
+        plainInner.status = "ready";
+        assert.equal(plain.state().directControl.available, true);
+        plainInner.say("user", "run it");
+        assert.equal(plain.state().directControl.available, false);
+        await service.closeAll();
+    });
+
     it("creates the automation on save and writes the entered secrets under the new id", async () => {
         const { deps, store, secrets } = fakeDeps({});
         const recording = await new RecordingService(deps).importAutomation("billing", exported());

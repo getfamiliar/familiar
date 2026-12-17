@@ -346,6 +346,47 @@ export class Recording {
     }
 
     /**
+     * Ask right away for the secrets an imported automation declares: they
+     * never travel with the export, and no test run gets far without them.
+     * One input after the other; cancelling one stops asking (the pilot can
+     * still ask with request_secret).
+     */
+    private async askImportSecrets(): Promise<void> {
+        try {
+            for (const secret of [...this.secrets]) {
+                if (this.isFinished()) {
+                    return;
+                }
+                if (secret.variable in this.secretTexts || secret.variable in this.totp) {
+                    continue;
+                }
+                const value = await this.askUser({
+                    requestId: randomBytes(6).toString("hex"),
+                    kind: "secret",
+                    variable: secret.variable,
+                    label: secret.description ?? secret.variable,
+                    secretKind: secret.kind,
+                });
+                if (value === null) {
+                    if (!this.isFinished()) {
+                        this.say(
+                            "system",
+                            `Skipped "${secret.variable}" — ask the assistant for the missing secrets when you want to enter them.`,
+                        );
+                    }
+                    return;
+                }
+            }
+        } finally {
+            if (this.status === "working" || this.status === "waiting-input") {
+                this.status = "ready";
+            }
+            this.activity = undefined;
+            this.emit();
+        }
+    }
+
+    /**
      * First chat line when renewing the access: what to do.
      *
      * @param base The automation.
@@ -370,7 +411,7 @@ export class Recording {
         ];
         if (base.secrets.length > 0) {
             parts.push(
-                `- **Secrets** to enter: ${base.secrets.map((s) => `${s.variable}${s.description ? ` (${s.description})` : ""}`).join(", ")} — I ask for them; they are stored only when you save.`,
+                `- **Secrets** to enter: ${base.secrets.map((s) => `${s.variable}${s.description ? ` (${s.description})` : ""}`).join(", ")} — I ask for them right now; they are stored only when you save.`,
             );
         }
         if (base.parameters.length > 0) {
@@ -495,6 +536,12 @@ export class Recording {
                         : `The browser is ready on ${this.start.startUrl} — you see it live on the left. Tell me step by step what to do, e.g. "reject the cookie banner", "log in", "open the invoices", "download the newest one".`,
             );
             this.touch();
+            if (this.isImporting) {
+                // Instructions typed meanwhile wait behind the questions.
+                this.queue = this.queue
+                    .then(() => this.askImportSecrets())
+                    .catch((error: unknown) => this.say("system", `Error: ${errorText(error)}`));
+            }
         } catch (error) {
             this.fail(error);
         }
@@ -577,8 +624,13 @@ export class Recording {
     }
 
     /**
-     * Whether the user may take control of the browser now: only at the very
-     * start — the browser is ready, nothing is written and nothing asked.
+     * Whether the user may take control of the browser now: only while the
+     * assistant is idle, and
+     * - when renewing: always (it is the whole point),
+     * - when importing: before the first instruction, and for a script that
+     *   relies on access unlocked by hand also until a full test run got
+     *   through (a failed login can be repeated),
+     * - when recording: at the very start — nothing written, nothing asked.
      *
      * @returns True when the "take control" offer stands.
      */
@@ -586,14 +638,23 @@ export class Recording {
         if (this.controlPhase !== "available" || this.status !== "ready") {
             return false;
         }
-        // Renewing access is direct control and nothing else; an import may
-        // need a login by hand at any point of its setup.
-        return (
-            this.isRenewing ||
-            this.isImporting ||
-            (this.script.trim().length === 0 &&
-                !this.messages.some((message) => message.role === "user"))
-        );
+        if (this.isRenewing) {
+            return true;
+        }
+        const hasInstructed = this.messages.some((message) => message.role === "user");
+        if (this.isImporting) {
+            return !hasInstructed || (this.lastFullRun === undefined && this.hasAccessGate());
+        }
+        return this.script.trim().length === 0 && !hasInstructed;
+    }
+
+    /**
+     * Whether the current script marks a call as access gate (gate: true).
+     *
+     * @returns True when it has one; false also for a script that does not check.
+     */
+    private hasAccessGate(): boolean {
+        return accessGateLine({ script: this.script, parameters: this.parameters }) !== undefined;
     }
 
     /**
@@ -2738,7 +2799,7 @@ export class Recording {
                 AUTOMATION_ID: base.id,
                 GATE_NOTE:
                     gate === undefined
-                        ? "If a site needs a login by hand that the script does not cover, the user can take control of the browser at any time; nothing of that is recorded."
+                        ? "If a site needs a login by hand that the script does not cover, the user can take control of the browser only before their first instruction; nothing of that is recorded."
                         : `The script relies on access unlocked by hand (gate: true in line ${gate}). If the user has not logged in by hand yet, ask them to click “Take control of the browser”, log in or solve the captcha and stop direct control. Then test with run_script start=as-is.`,
             })}\n`;
         }
