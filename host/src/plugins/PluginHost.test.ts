@@ -10,6 +10,7 @@ import type {
     PluginTool,
     PluginToolCallContext,
 } from "@getfamiliar/shared";
+import { defineCommand, runCommand } from "citty";
 import { type Bootstrap, bootstrap } from "../Bootstrap.js";
 import { McpRegistry } from "../mcp/McpRegistry.js";
 import { PluginHost } from "./PluginHost.js";
@@ -182,6 +183,67 @@ describe("PluginHost plugin failure isolation", () => {
         );
         assert.equal(stopped, true);
         assert.ok(lines.some((l) => l.includes('plugin "toolless" failed in tools: schema bug')));
+    });
+});
+
+describe("PluginHost.buildSubCommands", () => {
+    /**
+     * A plugin with a nested command `<id> mail probe` that records
+     * whether every plugin was prepared when it ran.
+     */
+    function nestedCommandPlugin(id: string, prepare: () => void, seen: boolean[]): PluginManifest {
+        let isPrepared = false;
+        return {
+            id,
+            host: {
+                prepare: () => {
+                    prepare();
+                    isPrepared = true;
+                },
+                commands: () => [
+                    defineCommand({
+                        meta: { name: "mail" },
+                        subCommands: {
+                            probe: defineCommand({
+                                meta: { name: "probe" },
+                                run: () => {
+                                    seen.push(isPrepared);
+                                },
+                            }),
+                        },
+                    }),
+                ],
+            },
+        } as unknown as PluginManifest;
+    }
+
+    it("prepares the plugins before a nested subcommand runs", async () => {
+        const seen: boolean[] = [];
+        const { host } = buildHost([nestedCommandPlugin("demo", () => {}, seen)]);
+        const root = host.buildSubCommands().demo;
+        assert.ok(root);
+
+        await runCommand(root, { rawArgs: ["mail", "probe"] });
+
+        assert.deepEqual(seen, [true]);
+    });
+
+    it("fails a nested subcommand with the error of its plugin's prepare", async () => {
+        const seen: boolean[] = [];
+        const { host } = buildHost([
+            nestedCommandPlugin(
+                "broken",
+                () => {
+                    throw new Error("bad config");
+                },
+                seen,
+            ),
+        ]);
+        const root = host.buildSubCommands().broken;
+        assert.ok(root);
+
+        await assert.rejects(runCommand(root, { rawArgs: ["mail", "probe"] }), /bad config/);
+        assert.deepEqual(seen, []);
     });
 });
 

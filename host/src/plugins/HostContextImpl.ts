@@ -277,7 +277,7 @@ export interface HostContextImplDeps {
      * daemon disappears; daemon-internal contexts pass a never-firing
      * signal. The context just forwards it — the watcher lives on
      * whoever constructs the context (typically
-     * {@link import("./PluginHost.js").PluginHost.wrapForExit}).
+     * {@link import("./PluginHost.js").PluginHost.commandLifecycle}).
      */
     daemonDownSignal: AbortSignal;
 }

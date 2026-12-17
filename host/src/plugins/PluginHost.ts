@@ -158,7 +158,7 @@ export class PluginHost {
     private readonly secretInputDaemonClient: SecretInputDaemonClient;
     /**
      * Secrets this process changed. One-shot plugin commands report them
-     * to a running daemon when they finish (see {@link wrapForExit}).
+     * to a running daemon when they finish (see {@link commandLifecycle}).
      */
     private readonly changedSecrets = new Set<string>();
     /** Whether a one-shot plugin command runs (only then {@link changedSecrets} collects). */
@@ -208,7 +208,7 @@ export class PluginHost {
     private lifecycleQueue: Promise<unknown> = Promise.resolve();
     /**
      * One controller shared by every plugin {@link HostContext} built
-     * by this PluginHost. {@link wrapForExit} arms it from the pidfile
+     * by this PluginHost. {@link commandLifecycle} arms it from the pidfile
      * watcher in CLI mode; daemon mode never fires it (the daemon owns
      * its own shutdown). Process-scoped: once aborted, stays aborted —
      * matches "daemon went down" semantics.
@@ -752,10 +752,12 @@ export class PluginHost {
                 continue;
             }
             const ctx = this.context(plugin.id);
-            const subCmds =
-                host.commands?.(ctx).map((cmd) => this.wrapForExit(plugin.id, cmd)) ?? [];
-            const main = host.main ? this.wrapForExit(plugin.id, host.main(ctx)) : undefined;
-            map[plugin.id] = pluginRoot(plugin.id, subCmds, main);
+            map[plugin.id] = pluginRoot(
+                plugin.id,
+                host.commands?.(ctx) ?? [],
+                this.commandLifecycle(plugin.id),
+                host.main?.(ctx),
+            );
         }
         return map;
     }
@@ -766,7 +768,7 @@ export class PluginHost {
      * command entry points can call this without coordinating.
      *
      * Called automatically before any plugin one-shot command's
-     * `run` (see {@link wrapForExit}) and explicitly by the daemon
+     * `run` (see {@link commandLifecycle}) and explicitly by the daemon
      * `start` command before {@link startDaemons}. Not invoked from
      * introspective paths (`--help`, `config lint`) so a broken
      * config still lets the user inspect / lint.
@@ -775,7 +777,7 @@ export class PluginHost {
      * {@link failedPlugins}); the remaining plugins still prepare, so one
      * misconfigured plugin can't block the daemon or another plugin's
      * CLI commands. That plugin's own commands rethrow the error (see
-     * {@link wrapForExit}). Known gap: providers the plugin registered
+     * {@link commandLifecycle}). Known gap: providers the plugin registered
      * before throwing (storage, mail, calendar) stay registered.
      */
     prepareAll(): void {
@@ -1396,30 +1398,27 @@ export class PluginHost {
     }
 
     /**
-     * Wrap a plugin command's `run` so:
-     *  - every plugin's `prepare(ctx)` fires once before the command
-     *    body runs (matches the daemon-start invariant: any plugin
-     *    can call into any other plugin's library without depending
-     *    on `start` order);
-     *  - the command fails with the recorded error when its own
-     *    plugin's `prepare` threw (other plugins' failures don't
-     *    affect it);
-     *  - the host's postgres connection is closed after the command
-     *    returns. Without the close, the pool keeps the event loop
-     *    alive and the CLI process hangs.
+     * The `setup` / `cleanup` hooks of a plugin's root command. citty runs
+     * them around whatever the invocation reaches below the root — a
+     * top-level command, its `main` or a nested subcommand such as
+     * `familiar ms365 mail probe-sent` — so every plugin command gets:
+     *  - every plugin's `prepare(ctx)` once before the command body
+     *    (matches the daemon-start invariant: any plugin can call into any
+     *    other plugin's library without depending on `start` order);
+     *  - a failure with the recorded error when its own plugin's
+     *    `prepare` threw (other plugins' failures don't affect it);
+     *  - an open secret store when the plugin declares secrets;
+     *  - the changed secrets reported to a running daemon, and the
+     *    postgres connection closed afterwards. Without the close, the
+     *    pool keeps the event loop alive and the CLI process hangs.
      *
-     * @param pluginId The plugin that contributes the command.
-     * @param cmd The plugin's citty command.
-     * @returns The wrapped command (or `cmd` itself when it has no `run`).
+     * @param pluginId The plugin that contributes the commands.
+     * @returns The hooks for {@link pluginRoot}.
      */
-    private wrapForExit(pluginId: string, cmd: AnyCommandDef): AnyCommandDef {
-        const original = cmd.run;
-        if (!original) {
-            return cmd;
-        }
-        return defineCommand({
-            ...cmd,
-            run: async (ctx) => {
+    private commandLifecycle(pluginId: string): PluginCommandLifecycle {
+        let stopWatcher: (() => void) | undefined;
+        return {
+            setup: async () => {
                 this.prepareAll();
                 // prepareAll() isolates plugin failures; this plugin's own
                 // commands must still fail loudly when its prepare threw.
@@ -1430,26 +1429,22 @@ export class PluginHost {
                 }
                 this.isCollectingChangedSecrets = true;
                 await this.openSecretsForCommand(pluginId);
-                const stopWatcher = this.startDaemonPidfileWatcher();
-                try {
-                    return await (original as (c: typeof ctx) => unknown)(ctx);
-                } finally {
-                    stopWatcher();
-                    await this.reportChangedSecrets();
-                    await this.close();
-                }
+                stopWatcher = this.startDaemonPidfileWatcher();
             },
-        });
+            cleanup: async () => {
+                stopWatcher?.();
+                stopWatcher = undefined;
+                await this.reportChangedSecrets();
+                await this.close();
+            },
+        };
     }
 
     /**
      * Give a plugin's one-shot CLI command a usable `ctx.secrets` when the
-     * plugin declares secrets: reach postgres (the daemon's, or one this
-     * command starts and stops itself, see {@link openCliDatabase}) and
-     * open this process's vault the same way the CLI does — on a terminal
-     * asking for the passphrase when mode `reboot` has no cached key. A
-     * failure is logged; `ctx.secrets` then throws `SecretsLockedError`
-     * at the first access, which names the fix.
+     * plugin declares secrets (see {@link openSecretsForCli}). A failure is
+     * logged; `ctx.secrets` then throws `SecretsLockedError` at the first
+     * access, which names the fix.
      *
      * @param pluginId The plugin whose command runs.
      */
@@ -1459,16 +1454,33 @@ export class PluginHost {
             return;
         }
         try {
-            this.commandDatabase = await openCliDatabase(
-                this.boot,
-                this.config.getString("core.postgresPassword"),
-            );
-            await ensureCliUnlocked(this.secretStore);
+            await this.openSecretsForCli();
         } catch (error) {
             this.log.warn(
                 `secret store not available for "${pluginId}" commands: ${error instanceof Error ? error.message : String(error)}`,
             );
         }
+    }
+
+    /**
+     * Open this CLI process's secret store, for a core command that calls
+     * plugin code reading secrets (e.g. `familiar storage list` asking the
+     * storage providers): reach postgres (the daemon's, or one this command
+     * starts and stops itself, see {@link openCliDatabase}) and unlock the
+     * vault the way the CLI does — on a terminal asking for the passphrase
+     * when no non-interactive method works. Released by
+     * {@link closeConnection} / {@link close}.
+     *
+     * @throws Error when the store stays locked or postgres can't be reached.
+     */
+    async openSecretsForCli(): Promise<void> {
+        if (this.commandDatabase === undefined) {
+            this.commandDatabase = await openCliDatabase(
+                this.boot,
+                this.config.getString("core.postgresPassword"),
+            );
+        }
+        await ensureCliUnlocked(this.secretStore);
     }
 
     /**
@@ -1501,7 +1513,7 @@ export class PluginHost {
      * moment the daemon's pidfile becomes vacant/stale/malformed.
      * Returns a stop function the caller must invoke from `finally`.
      *
-     * Used by {@link wrapForExit} so every plugin one-shot CLI command
+     * Used by {@link commandLifecycle} so every plugin one-shot CLI command
      * gets `ctx.daemonDownSignal` wired to actual daemon liveness for
      * the duration of the invocation. Pure-CLI scenario: the daemon
      * isn't running at all when the command starts, so the very first
@@ -1532,17 +1544,33 @@ export class PluginHost {
     }
 }
 
+/** Hooks run around every invocation of a plugin's commands, see `PluginHost.commandLifecycle`. */
+interface PluginCommandLifecycle {
+    readonly setup: () => Promise<void>;
+    readonly cleanup: () => Promise<void>;
+}
+
 /**
  * Wrap a plugin's commands in a parent command keyed by the plugin's
  * id, so they appear under `familiar <plugin-id> ...` in the CLI tree.
+ * The root's `setup` / `cleanup` carry the lifecycle, so it covers
+ * nested subcommands at any depth.
  *
  * When `main` is provided, its `args` and `run` are lifted onto the
  * root so `familiar <plugin-id>` (no subcommand) executes that command
  * directly. Subcommands continue to work alongside it.
+ *
+ * @param id The plugin id.
+ * @param cmds The plugin's commands.
+ * @param lifecycle Hooks around every invocation.
+ * @param main The plugin's root command, if any.
+ * @returns The root command.
+ * @throws Error on a command without static `meta.name` or a duplicate name.
  */
 function pluginRoot(
     id: string,
     cmds: readonly AnyCommandDef[],
+    lifecycle: PluginCommandLifecycle,
     main?: AnyCommandDef,
 ): AnyCommandDef {
     const subCommands: Record<string, AnyCommandDef> = {};
@@ -1565,6 +1593,8 @@ function pluginRoot(
         args: main?.args,
         run: main?.run,
         subCommands,
+        setup: lifecycle.setup,
+        cleanup: lifecycle.cleanup,
     });
 }
 

@@ -67,6 +67,8 @@ export function buildStorageCommand(pluginHost: PluginHost) {
 
 function listCommand(pluginHost: PluginHost) {
     return defineCommand({
+        // Closes what the providers opened (postgres for the secret store).
+        cleanup: () => pluginHost.closeConnection(),
         meta: {
             name: "list",
             description:
@@ -91,6 +93,7 @@ function listCommand(pluginHost: PluginHost) {
         },
         async run({ args }) {
             pluginHost.prepareAll();
+            await pluginHost.openSecretsForCli();
             const settings = pluginHost.storage.settings();
             const limit = parseLimit(args.limit);
             const rows = (
@@ -189,6 +192,8 @@ export function renderList(
 
 function addCommand(pluginHost: PluginHost) {
     return defineCommand({
+        // Closes what the providers opened (postgres for the secret store).
+        cleanup: () => pluginHost.closeConnection(),
         meta: {
             name: "add",
             description:
@@ -222,6 +227,7 @@ function addCommand(pluginHost: PluginHost) {
         },
         async run({ args, rawArgs }) {
             pluginHost.prepareAll();
+            await pluginHost.openSecretsForCli();
             const boot = bootstrap();
             const settings = pluginHost.storage.settings();
             let plugin = args.plugin;
@@ -385,6 +391,8 @@ function removeCommand() {
 
 function lintCommand(pluginHost: PluginHost) {
     return defineCommand({
+        // Closes what the providers opened (postgres for the secret store).
+        cleanup: () => pluginHost.closeConnection(),
         meta: {
             name: "lint",
             description:
@@ -423,6 +431,7 @@ function lintCommand(pluginHost: PluginHost) {
                 },
             );
             if (args.online) {
+                await pluginHost.openSecretsForCli();
                 const settings = parseStorageSettings(readStorageGroup(boot.configFile));
                 const online = await lintStorageOnline(
                     pluginHost.storage,

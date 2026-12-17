@@ -1,4 +1,5 @@
 import {
+    SecretsLockedError,
     type StorageCapabilities,
     type StorageConflict,
     type StorageDownloadResult,
@@ -426,6 +427,10 @@ export class Ms365StorageProvider implements StorageProvider {
             try {
                 return await graphAuth.getAccessTokenSilent(STORAGE_SCOPES);
             } catch (err) {
+                if (err instanceof SecretsLockedError) {
+                    // Not the login: this process can't read the token cache.
+                    throw new StorageError("ProviderUnavailable", `ms365: ${err.message}`);
+                }
                 throw new StorageError(
                     "AuthExpired",
                     `token for ${account} unavailable (${err instanceof Error ? err.message : String(err)}); the login may predate the storage permissions`,
