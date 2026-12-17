@@ -1,7 +1,7 @@
 /**
  * Per-step "how many steps do you have left" notice injected into the
  * agent's message history as it nears the hard step budget
- * (`MAX_STEPS_PER_RUN`). Without this the agent has no idea the cap
+ * (the handler's `maxSteps`, default 15). Without this the agent has no idea the cap
  * exists — it plans as if it had unlimited turns and gets cut off
  * mid-work with no chance to produce a final answer.
  *

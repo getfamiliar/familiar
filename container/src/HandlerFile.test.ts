@@ -68,6 +68,20 @@ test("load resolves handlers living next to a skill (intended, e.g. skills/memor
     assert.equal(handler.relativePath, "skills/memory/save.md");
 });
 
+test("maxSteps reads a positive integer and stays unset when omitted", () => {
+    delete process.env[CONFIG_VAR];
+    touch("mail/index.md", "---\nmaxSteps: 40\n---\nbody\n");
+    assert.equal(HandlerFile.load("mail", { isExactTopic: true }).header.maxSteps, 40);
+
+    touch("mail/index.md", "---\nmodel: fast\n---\nbody\n");
+    assert.equal(HandlerFile.load("mail", { isExactTopic: true }).header.maxSteps, undefined);
+
+    for (const value of ["0", "-3", "2.5", "many"]) {
+        touch("mail/index.md", `---\nmaxSteps: ${value}\n---\nbody\n`);
+        assert.throws(() => HandlerFile.load("mail", { isExactTopic: true }), /maxSteps/);
+    }
+});
+
 test("systemPrompt accepts default, none and a workspace .md path", () => {
     delete process.env[CONFIG_VAR];
     for (const value of ["default", "none", "prompts/minimal.md"]) {

@@ -108,7 +108,7 @@ The topic is the handler's whole address — there is no separate handler basena
 ### Safety mechanisms
 
 - **Tree-depth limit on agentrun lineage.** The `parent_agentrun_id` chain has a maximum depth (default 3, configurable). Past that, the subagent tools refuse to spawn and the user is notified. Prevents runaway loops.
-- **Tool budget per agent invocation.** Each agentrun has a hard tool-call limit (default 15). Exceeding it terminates the run as `failed` and logs the failure. Protects against models that loop on weaker tool-calling adherence.
+- **Tool budget per agent invocation.** Each agentrun has a hard step limit (default 15, per handler via the `maxSteps` frontmatter field). Exceeding it terminates the run as `failed` and logs the failure. Protects against models that loop on weaker tool-calling adherence.
 
 ## Storage layers
 

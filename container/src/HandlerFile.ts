@@ -63,6 +63,13 @@ export interface HandlerFileHeader {
      */
     readonly maxRetries?: number;
     /**
+     * Hard cap on the agent loop's steps (model calls) per agentrun. A run
+     * that still wants to call tools at the cap fails with
+     * `StepLimitReachedError`. When omitted, the runner's default of 15
+     * applies (`DEFAULT_MAX_STEPS_PER_RUN`).
+     */
+    readonly maxSteps?: number;
+    /**
      * When `true`, the agentrun's final `result_text` is also persisted
      * to the `chatmessages` table as an assistant message on the parent
      * event's channel. Useful for chat handlers running on models that
@@ -382,6 +389,7 @@ function parseHandler(filePath: string, source: string): DeclaredFile {
         tools: optionalStringList(filePath, raw, "tools"),
         maxOutputTokens: optionalPositiveInteger(filePath, raw, "maxOutputTokens"),
         maxRetries: optionalNonNegativeInteger(filePath, raw, "maxRetries"),
+        maxSteps: optionalPositiveInteger(filePath, raw, "maxSteps"),
         outputChat: optionalBoolean(filePath, raw, "outputChat"),
         cron: optionalString(filePath, raw, "cron"),
         systemPrompt: optionalSystemPrompt(filePath, raw),
@@ -410,6 +418,7 @@ function mergeDefaults(
         tools: declared.tools ?? defaults.tools,
         maxOutputTokens: declared.maxOutputTokens ?? defaults.maxOutputTokens,
         maxRetries: declared.maxRetries ?? defaults.maxRetries,
+        maxSteps: declared.maxSteps ?? defaults.maxSteps,
         outputChat: declared.outputChat ?? defaults.outputChat,
         cron: declared.cron ?? defaults.cron,
         systemPrompt: declared.systemPrompt ?? defaults.systemPrompt,

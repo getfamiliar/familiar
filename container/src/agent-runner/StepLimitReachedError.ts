@@ -1,10 +1,10 @@
 /**
  * Thrown by {@link AgentRunner.run} when the agent's tool loop hit its
- * hard step budget (`MAX_STEPS_PER_RUN`) before the model produced a
+ * hard step budget (`maxSteps`) before the model produced a
  * final reply.
  *
  * The budget is enforced through the AI SDK's
- * `stopWhen: isStepCount(MAX_STEPS_PER_RUN)`, which is a *stop
+ * `stopWhen: isStepCount(maxSteps)`, which is a *stop
  * condition* rather than an error — `agent.generate()` resolves
  * normally when it fires. The runner detects the cut-off (aggregate
  * `finishReason === "tool-calls"`: the model still wanted to call tools
@@ -30,7 +30,7 @@ export class StepLimitReachedError extends Error {
         super(
             `The agent reached its step limit of ${maxSteps} tool-call steps and was stopped ` +
                 "before it could finish. This usually means the handler looped on tool calls " +
-                "without converging; simplify the task or raise the step budget.",
+                "without converging; simplify the task or raise maxSteps in the handler's frontmatter.",
         );
         this.name = "StepLimitReachedError";
         this.stepCount = stepCount;

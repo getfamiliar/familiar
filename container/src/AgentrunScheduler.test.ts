@@ -662,7 +662,7 @@ describe("AgentrunScheduler — step limit", () => {
         const harness = buildHarness({
             behaviors: {
                 // The real AgentRunner throws this when the tool loop is
-                // halted at MAX_STEPS_PER_RUN (aggregate finishReason
+                // halted at the step cap (aggregate finishReason
                 // "tool-calls"). The mock throws it directly.
                 index: async () => {
                     throw new StepLimitReachedError(15, 15);

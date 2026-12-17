@@ -182,12 +182,11 @@ function selectLoggedSystemPrompt(parts: PromptParts): string | null {
 }
 
 /**
- * Hard cap on the number of steps the agent loop may take per agentrun.
- * Prevents runaway tool-call loops with weak-tool-adherence models. The
- * SDK's own default is 20; we lower it to 15 until per-handler control
- * lands as a YAML frontmatter field.
+ * Default cap on the number of steps the agent loop may take per agentrun,
+ * when the handler declares no `maxSteps`. Prevents runaway tool-call
+ * loops with weak-tool-adherence models. The SDK's own default is 20.
  */
-const MAX_STEPS_PER_RUN = 15;
+const DEFAULT_MAX_STEPS_PER_RUN = 15;
 
 /** Max chars of an upstream error body to persist on `inference_events.error_excerpt`. */
 const INFERENCE_ERROR_EXCERPT_CHARS = 200;
@@ -344,7 +343,7 @@ export interface AgentRunnerContext {
  *   per-step timeout reason; the SDK's abort path translates to this
  *   typed exception so the Scheduler can settle with a clear message.
  * - {@link StepLimitReachedError} — the tool loop hit its hard step
- *   budget (`MAX_STEPS_PER_RUN`) before the model produced a final
+ *   budget (`maxSteps` / `DEFAULT_MAX_STEPS_PER_RUN`) before the model produced a final
  *   reply; the Scheduler settles `failed` with the message.
  * - Other `Error` — anything non-retryable: handler load failures,
  *   model construction errors, 4xx from the provider, SDK bugs.
@@ -531,6 +530,7 @@ export class AgentRunner {
             log: ctx.log,
         });
 
+        const maxSteps = handler.header.maxSteps ?? DEFAULT_MAX_STEPS_PER_RUN;
         const agent = new ToolLoopAgent<never, ToolSet>({
             model,
             tools,
@@ -541,14 +541,14 @@ export class AgentRunner {
             // throw + postpone/settle decision. Disable the SDK's own
             // retry loop so a multi-minute backoff doesn't park us.
             maxRetries: 0,
-            stopWhen: isStepCount(MAX_STEPS_PER_RUN),
+            stopWhen: isStepCount(maxSteps),
             // Rebuilt from the untouched history every step (see
             // `buildStepMessages`): the context-managed messages plus the
             // repeated-call and step-budget notices stay ephemeral.
             prepareStep: async ({ stepNumber, initialMessages, responseMessages }) => ({
                 messages: await buildStepMessages(
                     { stepNumber, initialMessages, responseMessages },
-                    { contextManager, maxSteps: MAX_STEPS_PER_RUN, log: ctx.log },
+                    { contextManager, maxSteps, log: ctx.log },
                 ),
             }),
         });
@@ -715,7 +715,7 @@ export class AgentRunner {
             outcome: "success",
         });
 
-        // Step-budget cut-off. `stopWhen: isStepCount(MAX_STEPS_PER_RUN)`
+        // Step-budget cut-off. `stopWhen: isStepCount(maxSteps)`
         // is a stop *condition*, not an error — the SDK resolves
         // normally when it fires. Since that is the loop's only stop
         // condition, an aggregate `tool-calls` finish reason means the
@@ -723,7 +723,7 @@ export class AgentRunner {
         // the cap. Surface it as a typed failure so the Scheduler
         // settles `failed` instead of marking a truncated run `done`.
         if (result.finishReason === "tool-calls") {
-            throw new StepLimitReachedError(result.steps.length, MAX_STEPS_PER_RUN);
+            throw new StepLimitReachedError(result.steps.length, maxSteps);
         }
 
         const finalText = synthesizeResultText(result);
