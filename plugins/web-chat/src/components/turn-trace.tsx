@@ -14,10 +14,11 @@ import type { ChatRunDto, ChatStepDto, ChatToolCallDto, ChatTurnDto } from "@/ho
 
 /**
  * Progress of one turn, the web counterpart of cli-chat's spinner lines:
- * one line per agentrun (topic, model, state) with its steps below —
- * reasoning (collapsible), intermediate text and every tool call with its
- * arguments and result. Open while the turn runs; afterwards collapsed
- * into a one-line summary the user can expand.
+ * a summary line naming the root agentrun's topic and model, below it the
+ * root run's steps — reasoning as plain text, intermediate text and every
+ * tool call with its arguments and result — and one line per subagent
+ * (topic, model, state) with its steps. Open while the turn runs;
+ * afterwards collapsed into the summary the user can expand.
  *
  * @param props.turn The turn.
  * @returns The trace, or nothing before the first agentrun.
@@ -40,6 +41,7 @@ export function TurnTrace({ turn }: { readonly turn: ChatTurnDto }) {
         ) : null;
     }
 
+    const rootRun = turn.runs.find((run) => run.parentId === null) ?? turn.runs[0];
     const details = (
         <div className="flex flex-col gap-2">
             {turn.runs.map((run) => (
@@ -47,6 +49,7 @@ export function TurnTrace({ turn }: { readonly turn: ChatTurnDto }) {
                     key={run.id}
                     run={run}
                     steps={turn.steps.filter((step) => step.agentRunId === run.id)}
+                    isRoot={run === rootRun}
                 />
             ))}
         </div>
@@ -57,11 +60,13 @@ export function TurnTrace({ turn }: { readonly turn: ChatTurnDto }) {
           ? "error"
           : "done";
     const latestSaid = isRunning ? findLatestSaid(turn.steps) : null;
+    const topic = rootRun?.topic ?? "the request";
     const summary = isRunning
-        ? (latestSaid ?? "Working")
+        ? (latestSaid ?? `Working on ${topic}`)
         : turn.state === "failed"
-          ? `Failed: ${turn.error ?? "unknown error"}`
-          : `Done in ${turn.steps.length} ${turn.steps.length === 1 ? "step" : "steps"}${toolCount > 0 ? `, ${toolCount} ${toolCount === 1 ? "tool call" : "tool calls"}` : ""}`;
+          ? `${topic} failed: ${turn.error ?? "unknown error"}`
+          : `${topic} done in ${turn.steps.length} ${turn.steps.length === 1 ? "step" : "steps"}${toolCount > 0 ? `, ${toolCount} ${toolCount === 1 ? "tool call" : "tool calls"}` : ""}`;
+    const summaryDescription = rootRun === undefined ? "" : runDescription(rootRun, false);
 
     return (
         <Trace>
@@ -80,6 +85,9 @@ export function TurnTrace({ turn }: { readonly turn: ChatTurnDto }) {
                             <StatusIcon status={summaryStatus} />
                         </TraceIcon>
                         <TraceTitle title={latestSaid ?? undefined}>{summary}</TraceTitle>
+                        {summaryDescription !== "" && (
+                            <TraceDescription>{summaryDescription}</TraceDescription>
+                        )}
                     </TraceLine>
                 </TraceCollapsibleTrigger>
                 <TraceCollapsibleContent>{details}</TraceCollapsibleContent>
@@ -122,20 +130,50 @@ function isSaidStep(step: ChatStepDto): step is ChatStepDto & { readonly text: s
 }
 
 /**
- * One agentrun and its steps.
+ * The grey label of an agentrun: model, waiting state and (optionally) error.
+ *
+ * @param run The agentrun.
+ * @param hasError Whether to include the run's error.
+ * @returns The label, or "" when there is nothing to show.
+ */
+function runDescription(run: ChatRunDto, hasError: boolean): string {
+    return [
+        run.model,
+        run.state === "waiting" ? "waiting for a subagent" : null,
+        hasError ? run.error : null,
+    ]
+        .filter((part) => part !== null)
+        .join(" · ");
+}
+
+/**
+ * One agentrun and its steps. The root run's topic and model are in the
+ * turn's summary line, so its steps stand without a line of their own.
  *
  * @param props.run The agentrun.
  * @param props.steps Its finished steps.
+ * @param props.isRoot Whether it is the turn's root run.
  * @returns The lines.
  */
 function RunTrace({
     run,
     steps,
+    isRoot,
 }: {
     readonly run: ChatRunDto;
     readonly steps: readonly ChatStepDto[];
+    readonly isRoot: boolean;
 }) {
     const status = runStatus(run);
+    if (isRoot) {
+        return steps.length === 0 ? null : (
+            <div className="flex flex-col gap-1.5">
+                {steps.map((step) => (
+                    <StepTrace key={`${step.agentRunId}:${step.stepNumber}`} step={step} />
+                ))}
+            </div>
+        );
+    }
     return (
         <div className="flex flex-col gap-1.5">
             <TraceLine status={status === "done" ? undefined : status}>
@@ -146,15 +184,7 @@ function RunTrace({
                     {run.parentId === null ? "" : "↳ "}
                     {run.topic}
                 </TraceTitle>
-                <TraceDescription>
-                    {[
-                        run.model,
-                        run.state === "waiting" ? "waiting for a subagent" : null,
-                        run.error,
-                    ]
-                        .filter((part) => part !== null)
-                        .join(" · ")}
-                </TraceDescription>
+                <TraceDescription>{runDescription(run, true)}</TraceDescription>
             </TraceLine>
             {steps.length > 0 && (
                 <div className="ml-6 flex flex-col gap-1.5">
@@ -177,7 +207,9 @@ function StepTrace({ step }: { readonly step: ChatStepDto }) {
     return (
         <>
             {step.reasoning !== null && (
-                <Expandable title="Thought" body={step.reasoning} status="done" />
+                <p className="text-sm whitespace-pre-wrap break-words text-muted-foreground">
+                    {step.reasoning}
+                </p>
             )}
             {isSaidStep(step) && <Expandable title="Said" body={step.text} status="done" />}
             {step.tools.map((tool) => (

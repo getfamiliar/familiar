@@ -125,7 +125,7 @@ Further tables back individual features, e.g. `scheduled_subagents`, `chatmessag
 
 Plugins keep their own tables through `ctx.database` (`query` / `transaction`, `shared/src/Plugin.ts`, implemented on the shared pool in `HostContextImpl`): each plugin creates its tables idempotently in a postgres schema named after itself and never touches the bus tables. The memory plugin's wiki index lives in schema `memory` (`files` / `lines` / `dates`, `pg_trgm`, plus `dedup_pairs` — file pairs a deduplicate run already handled — and `dreams`, the dream log that locks dreamed files; `files` carries size, mtime, `first_seen_at`, `dreamed_at` / `dreamed_size`, kept across re-indexing by an upsert); its eval uses throwaway schemas `memory_eval_<lang>`.
 
-Three NOTIFY channels: `events_new` (INSERT into events; wakes the input-event watcher), `events_state` (state UPDATE on events; for host-side completion waiters), `agentruns_changed` (INSERT and state UPDATE on agentruns; wakes the agentrun scheduler).
+Three NOTIFY channels: `events_new` (INSERT into events; wakes the input-event watcher), `events_state` (state UPDATE on events; for host-side completion waiters), `agentruns_changed` (INSERT and state or model UPDATE on agentruns; wakes the agentrun scheduler, and lets progress views show the model while a run is going).
 
 `approvals` holds the approval gate's requests (see "Approval gate"); its trigger NOTIFYs `approvals_decided` (`<agentrunId>:<toolCallId>`) when a request leaves `pending`.
 

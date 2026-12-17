@@ -25,8 +25,10 @@ import { TOOL_WAITS_SETTLED_CHANNEL } from "./ToolSuspend.js";
  *   input-event watcher.
  * - `events_state` — fires on state UPDATE on `events`. Lets host-side
  *   plugins wait for a specific event to settle.
- * - `agentruns_changed` — fires on INSERT and on state UPDATE on
- *   `agentruns`. Wakes the agentrun watcher. Payload format is
+ * - `agentruns_changed` — fires on INSERT and on state or model UPDATE
+ *   on `agentruns`. Wakes the agentrun watcher; the model UPDATE (stamped
+ *   once the run resolved its handler) lets progress views show the model
+ *   while the run is still going. Payload format is
  *   `<event_id>:<id>` so subscribers can route on event_id without a
  *   JOIN.
  * - `stepresults_new` — fires on INSERT into `stepresults`. Lets host-side
@@ -346,7 +348,7 @@ $$ LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS agentruns_notify_changed_trg ON agentruns;
 CREATE TRIGGER agentruns_notify_changed_trg
-  AFTER INSERT OR UPDATE OF state ON agentruns
+  AFTER INSERT OR UPDATE OF state, model ON agentruns
   FOR EACH ROW EXECUTE FUNCTION agentruns_notify_changed();
 
 CREATE OR REPLACE FUNCTION stepresults_notify_new() RETURNS trigger AS $$
