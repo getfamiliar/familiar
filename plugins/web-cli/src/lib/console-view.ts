@@ -188,11 +188,19 @@ export function mountConsole(element: HTMLElement, basePath: string): () => void
     terminal.onResize(({ cols, rows }) => send({ type: "resize", cols, rows }));
     terminal.attachCustomKeyEventHandler((event) => {
         const isModified = event.ctrlKey || event.metaKey;
-        // Leave copy (with a selection) and paste to the browser.
-        if (isModified && event.key === "c" && terminal.hasSelection()) {
+        // Ctrl+C with a selection copies it (like Windows Terminal), without
+        // one it stays the interrupt. The browser can't copy it itself: the
+        // selection lives in xterm, not in the page.
+        if (isModified && event.key.toLowerCase() === "c" && terminal.hasSelection()) {
+            if (event.type === "keydown") {
+                event.preventDefault();
+                void copyText(terminal.getSelection());
+                terminal.clearSelection();
+            }
             return false;
         }
-        return !(isModified && event.key === "v");
+        // Paste goes to the browser, which hands it to xterm.
+        return !(isModified && event.key.toLowerCase() === "v");
     });
 
     let fitFrame = 0;
@@ -214,6 +222,43 @@ export function mountConsole(element: HTMLElement, basePath: string): () => void
         resizeObserver.disconnect();
         terminal.dispose();
     };
+}
+
+/**
+ * Put text on the clipboard. The Clipboard API needs a secure context
+ * (https or localhost); plain http on the LAN falls back to a copy
+ * command on a temporary text area. A failure is logged — the
+ * context menu's copy still works.
+ *
+ * @param text The text.
+ */
+async function copyText(text: string): Promise<void> {
+    if (navigator.clipboard !== undefined && window.isSecureContext) {
+        try {
+            await navigator.clipboard.writeText(text);
+            return;
+        } catch (error) {
+            console.warn("web-cli: clipboard write failed, trying the copy command", error);
+        }
+    }
+    const focused = document.activeElement;
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.append(area);
+    area.select();
+    try {
+        if (!document.execCommand("copy")) {
+            console.warn("web-cli: the copy command was refused");
+        }
+    } finally {
+        area.remove();
+        if (focused instanceof HTMLElement) {
+            focused.focus();
+        }
+    }
 }
 
 /**
