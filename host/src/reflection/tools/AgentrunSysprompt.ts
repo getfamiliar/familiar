@@ -1,10 +1,11 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { AgentRunBus, type PluginTool, runJsonTool, ToolError } from "@getfamiliar/shared";
+import { ID_ARGUMENT_TYPE, requireId } from "../IdArgument.js";
 import type { ReflectionToolsDeps } from "../ReflectionTools.js";
 
 interface AgentrunSyspromptArgs {
-    readonly id?: string;
+    readonly id?: string | number;
 }
 
 /**
@@ -35,14 +36,14 @@ export function buildAgentrunSyspromptTool(
             required: ["id"],
             properties: {
                 id: {
-                    type: "string",
+                    type: ID_ARGUMENT_TYPE,
                     description: "Agentrun id (the bigserial PK from the agentruns table).",
                 },
             },
         },
         execute: (args, callCtx) =>
             runJsonTool(async () => {
-                const id = requireId(args.id);
+                const id = requireId(args.id, "agentrun");
 
                 const connection = await deps.ensureConnection();
                 const agentruns = new AgentRunBus(connection);
@@ -71,20 +72,4 @@ export function buildAgentrunSyspromptTool(
                 return { path: `/scratch/${eventId}/${basename}` };
             }, callCtx.toolRunContext),
     };
-}
-
-function requireId(value: unknown): string {
-    if (typeof value !== "string" || value.length === 0) {
-        throw new ToolError(
-            "InvalidArgument",
-            "agentrun id is required and must be a non-empty string.",
-        );
-    }
-    if (!/^\d+$/.test(value)) {
-        throw new ToolError(
-            "InvalidArgument",
-            `agentrun id must be a positive integer, got ${JSON.stringify(value)}.`,
-        );
-    }
-    return value;
 }

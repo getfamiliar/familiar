@@ -196,6 +196,12 @@ All fields are optional. Unknown fields are ignored (so `description:` for your 
 
 A run starts with `maxSteps` steps. When only a few are left, the model is told so and may call `extend_step_budget` with a reason — what is done, what exactly is left. It doesn't decide that itself: an independent judge, the handler `system/step-extension.md` (an isolated run without access to anything but the request), reads the run's whole transcript — every step with its reasoning, its text and its tool calls — and grants or denies. It grants when the run makes visible progress and the rest is concrete, and denies when the run goes in circles, repeats itself or gives a vague reason. One request gets at most the start budget, and the total never passes `maxStepsCeiling`. The judge run shows up as a subagent (`system:step-extension`) in the run's tree and in the web chat. To make the judge stricter or more lenient, edit `system/step-extension.md`; its first answer line must stay `GRANT <n>` or `DENY`.
 
+### Building handlers with the assistant
+
+You can have the assistant write and change handlers in the chat. The shipped skill `skills/handler-builder/SKILL.md` is its recipe: topic and file rules, frontmatter, self-contained handlers (behavior never comes from `wiki/`), splitting into subagents for other models, fresh context or parallel fan-out, and testing.
+
+A handler is tested by running it as a subagent (`start_subagent`), not by the chat model reading it and following it: only the handler's own run gets its frontmatter — model, tools, skills, step budget. To keep models from doing it anyway, `fs_read` adds a line under its header when a run reads another handler file: `<note: this is the handler for topic \`mail:digest\`. … which differs: model fast (this run: smart), maxSteps 30 (this run: 15). To execute or test it, call start_subagent …>`. A file counts as a handler when its path is topic-shaped, it isn't a `SKILL.md` or under `core.writablePaths`, and its frontmatter names at least one field from the table above. When the frontmatter would not load, the note shows the load error instead. Keep in mind that a test run started from your chat inherits the chat's privileges, while cron firings and outside events run non-privileged.
+
 ## Skills
 
 When several handlers need the same know-how ("how we create Jira issues"), put it in a skill: `skills/<id>/SKILL.md`, with a `description` in its frontmatter.

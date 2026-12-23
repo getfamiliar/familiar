@@ -9,10 +9,11 @@ import {
     ToolError,
 } from "@getfamiliar/shared";
 import { renderEventReport, type VerbosityLevel } from "../../events/EventReportRenderer.js";
+import { ID_ARGUMENT_TYPE, requireId } from "../IdArgument.js";
 import type { ReflectionToolsDeps } from "../ReflectionTools.js";
 
 interface EventReportArgs {
-    readonly id?: string;
+    readonly id?: string | number;
     readonly verbosity?: number;
     readonly truncate?: boolean;
 }
@@ -44,7 +45,7 @@ export function buildEventReportTool(
             required: ["id"],
             properties: {
                 id: {
-                    type: "string",
+                    type: ID_ARGUMENT_TYPE,
                     description: "Event id (the bigserial PK from the events table).",
                 },
                 verbosity: {
@@ -112,20 +113,4 @@ function normalizeVerbosity(value: number | undefined): VerbosityLevel {
         return 0;
     }
     return 1;
-}
-
-function requireId(value: unknown, kind: string): string {
-    if (typeof value !== "string" || value.length === 0) {
-        throw new ToolError(
-            "InvalidArgument",
-            `${kind} id is required and must be a non-empty string.`,
-        );
-    }
-    if (!/^\d+$/.test(value)) {
-        throw new ToolError(
-            "InvalidArgument",
-            `${kind} id must be a positive integer, got ${JSON.stringify(value)}.`,
-        );
-    }
-    return value;
 }

@@ -36,7 +36,8 @@ export type WaitForSubagent = (childId: string) => Promise<AgentRunRow>;
  * A subagent is not needed to reach a tool — every tool is directly
  * callable. Start one when you want isolation: an empty context, or a
  * different model / tool set (both taken from the target handler's
- * frontmatter). Parallel fan-out is planned.
+ * frontmatter), or parallel fan-out: several calls in one step run their
+ * subagents concurrently, and the caller resumes once all have settled.
  *
  * Unlike `schedule_subagent` (fire-and-forget when called without
  * `when`), the caller awaits and receives the subagent's output —
@@ -69,8 +70,9 @@ export function buildStartSubagentTool(
             "result. The current agentrun suspends; once the subagent settles, this tool returns " +
             "the subagent's final text. A subagent is NOT needed to reach a tool — every tool is " +
             "directly callable. Start one for isolation: an empty context, or a different model / " +
-            "tool set (both taken from the target handler's frontmatter). Parallel fan-out is " +
-            "planned. Use `schedule_subagent` (without `when`) instead when you don't need the " +
+            "tool set (both taken from the target handler's frontmatter), or for parallel " +
+            "fan-out: several start_subagent calls in the same step run concurrently, and this run " +
+            "resumes once all of them have settled. Use `schedule_subagent` (without `when`) instead when you don't need the " +
             "subagent's output. `topic` is the target handler's address and must match a handler " +
             'file exactly: `topic: "mail:whatsapp:send"` runs `mail/whatsapp/send.md` (or ' +
             "`mail/whatsapp/send/index.md`); the path form `mail/whatsapp/send.md` is accepted " +

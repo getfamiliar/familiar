@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
     type AgentRunRow,
+    estimateTokens,
     matchesAnyGlob,
     runJsonLinesTool,
     runJsonTool,
@@ -14,6 +15,11 @@ import { jsonSchema, tool } from "ai";
 import { FALLBACK_CONTEXT_LIMIT } from "../agent-runner/ContextLimits.js";
 import { HandlerFile } from "../HandlerFile.js";
 import { PassedConfig } from "../utils/PassedConfig.js";
+import {
+    buildHandlerReadNote,
+    HANDLER_NOTE_MAX_BYTES,
+    type ReadingRun,
+} from "./HandlerReadNote.js";
 import type { NoToolContext } from "./NoToolContext.js";
 
 /**
@@ -312,6 +318,7 @@ function buildFsReadTool(
     contextLimit: number | undefined,
     recordRead: RecordFileRead | undefined,
     confineToEventId?: string,
+    readingRun?: ReadingRun,
 ): Tool<FileReadInput, string> {
     const tokenBudget = fileReadTokenBudget(ctx, contextLimit);
     return tool<FileReadInput, string, NoToolContext>({
@@ -330,7 +337,10 @@ function buildFsReadTool(
                   "you can request the remaining chunks in parallel in one step " +
                   "(one call per offset) instead of one after the other. " +
                   "For searching very large files (e.g. offloaded tool " +
-                  "results), prefer `fs_grep` over walking the file with `fs_read`.",
+                  "results), prefer `fs_grep` over walking the file with `fs_read`. " +
+                  "Reading another handler file adds a `<note: …>` line under the header: " +
+                  "its frontmatter (model, tools, step budget, …) does not apply to your run, " +
+                  "so run it with `start_subagent` instead of following it yourself.",
         inputSchema: jsonSchema<FileReadInput>({
             type: "object",
             additionalProperties: false,
@@ -394,10 +404,16 @@ function buildFsReadTool(
                 return `<file: ${p}, offset ${offset1} past end of ${totalBytes} bytes>\n`;
             }
 
+            const note =
+                confineToEventId === undefined
+                    ? await readHandlerNote(absolute, offset1, totalBytes, readingRun)
+                    : "";
+
             // The budget is in tokens; the chunk is cut in bytes.
             const contentBudget = Math.max(
                 1,
-                (tokenBudget - FILE_READ_HEADER_OVERHEAD_TOKENS) * FILE_READ_BYTES_PER_TOKEN,
+                (tokenBudget - FILE_READ_HEADER_OVERHEAD_TOKENS - estimateTokens(note)) *
+                    FILE_READ_BYTES_PER_TOKEN,
             );
             const requested =
                 params.limit !== undefined
@@ -433,9 +449,38 @@ function buildFsReadTool(
             if (recordRead !== undefined && !absolute.startsWith(`${SCRATCH_ROOT}/`)) {
                 recordRead(path.relative(HandlerFile.getWorkspaceRoot(), absolute));
             }
-            return header + content;
+            return header + note + content;
         },
     });
+}
+
+/**
+ * The handler note for the first chunk of a workspace file (see
+ * {@link buildHandlerReadNote}); empty for later chunks, scratch files and
+ * files too large to be a handler.
+ *
+ * @param absolute Absolute path being read.
+ * @param offset1 1-based byte offset of the chunk.
+ * @param totalBytes File size.
+ * @param readingRun The calling run, if known.
+ * @returns The note line, or `""`.
+ */
+async function readHandlerNote(
+    absolute: string,
+    offset1: number,
+    totalBytes: number,
+    readingRun: ReadingRun | undefined,
+): Promise<string> {
+    if (
+        offset1 !== 1 ||
+        totalBytes > HANDLER_NOTE_MAX_BYTES ||
+        absolute.startsWith(`${SCRATCH_ROOT}/`)
+    ) {
+        return "";
+    }
+    const source = await fs.readFile(absolute, "utf8");
+    const relativePath = path.relative(HandlerFile.getWorkspaceRoot(), absolute);
+    return buildHandlerReadNote(relativePath, source, readingRun) ?? "";
 }
 
 /**
@@ -1169,6 +1214,20 @@ function buildFsRemoveTool(parent: AgentRunRow, ctx: ToolRunContext): Tool<FsRem
 }
 
 /**
+ * The run as the handler note of `fs_read` needs it, or `undefined` for the
+ * placeholder rows of the tool catalog and tests, which carry no topic.
+ *
+ * @param parent - The agentrun the tools act for.
+ * @returns Its topic and exactness, if it has a topic.
+ */
+function readingRunOf(parent: AgentRunRow): ReadingRun | undefined {
+    if (typeof parent.topic !== "string") {
+        return undefined;
+    }
+    return { topic: parent.topic, isExactTopic: parent.isExactTopic };
+}
+
+/**
  * Bundle all filesystem-shaped tools for one agentrun. The writing
  * tools (`fs_write`, `fs_str_replace`, `fs_append`, `fs_remove`)
  * close over `parent.privileged` so the writablePaths privilege gate is
@@ -1188,7 +1247,7 @@ export function buildFsTools(
     recordRead?: RecordFileRead,
 ): ToolSet {
     return {
-        fs_read: buildFsReadTool(ctx, contextLimit, recordRead),
+        fs_read: buildFsReadTool(ctx, contextLimit, recordRead, undefined, readingRunOf(parent)),
         fs_write: buildFsWriteTool(parent, ctx),
         fs_str_replace: buildFsStrReplaceTool(parent, ctx),
         fs_append: buildFsAppendTool(parent, ctx),

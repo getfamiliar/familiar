@@ -1,10 +1,11 @@
 import { EventBus, type PluginTool, runTextTool, ToolError } from "@getfamiliar/shared";
 import { parseEventIdSpec } from "../../commands/EventIdSpec.js";
 import { replayOne } from "../../events/ReplayEvent.js";
+import { ID_ARGUMENT_TYPE, integerToString } from "../IdArgument.js";
 import type { ReflectionToolsDeps } from "../ReflectionTools.js";
 
 interface EventReplayArgs {
-    readonly ids?: string;
+    readonly ids?: string | number;
 }
 
 /**
@@ -37,7 +38,7 @@ export function buildEventReplayTool(
             required: ["ids"],
             properties: {
                 ids: {
-                    type: "string",
+                    type: ID_ARGUMENT_TYPE,
                     description:
                         'Event id, span, or comma-separated mix (e.g. "4711", "123-256", ' +
                         '"123-256,555,560-570").',
@@ -46,7 +47,7 @@ export function buildEventReplayTool(
         },
         execute: (args, callCtx) =>
             runTextTool(async () => {
-                const spec = requireSpec(args.ids);
+                const spec = requireSpec(integerToString(args.ids));
 
                 let targetIds: readonly string[];
                 try {

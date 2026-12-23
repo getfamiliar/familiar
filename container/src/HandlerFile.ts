@@ -156,6 +156,37 @@ export interface HandlerFileHeader {
     readonly isolated?: boolean;
 }
 
+/**
+ * Every frontmatter field a handler file understands, as a set. Typed as a
+ * full record over {@link HandlerFileHeader}, so a new header field cannot
+ * be forgotten here.
+ */
+const HANDLER_FRONTMATTER_FIELD_SET: Readonly<Record<keyof HandlerFileHeader, true>> = {
+    model: true,
+    temperature: true,
+    tools: true,
+    maxOutputTokens: true,
+    maxRetries: true,
+    maxSteps: true,
+    maxStepsCeiling: true,
+    outputChat: true,
+    cron: true,
+    systemPrompt: true,
+    toolCallOffloadingLimit: true,
+    skills: true,
+    serial: true,
+    isolated: true,
+};
+
+/**
+ * Names of the frontmatter fields a handler file understands (see
+ * {@link HandlerFileHeader}). A markdown file whose frontmatter carries none
+ * of them is not recognizably a handler.
+ */
+export const HANDLER_FRONTMATTER_FIELDS: readonly string[] = Object.keys(
+    HANDLER_FRONTMATTER_FIELD_SET,
+);
+
 /** Pair returned by the parser before defaults are applied. */
 interface DeclaredFile {
     readonly header: HandlerFileHeader;
