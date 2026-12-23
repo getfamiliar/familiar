@@ -4,6 +4,7 @@ import {
     type EmittedEventDescriptor,
     EventBus,
     HandlerCatalog,
+    InferenceEventBus,
     markdownTable,
     parseCron,
     type ResolvedHandler,
@@ -162,10 +163,17 @@ const eventsReportCommand = defineCommand({
                 stepsByRun.set(run.id, await steps.listByAgentRunId(run.id));
             }
 
-            const markdown = renderEventReport(event, runs, stepsByRun, {
-                verbosity: verbosityFrom(rawArgs),
-                truncate: false,
-            });
+            const abortedCalls = await new InferenceEventBus(connection).listAbortedCallsByRun(
+                runs.map((run) => run.id),
+            );
+
+            const markdown = renderEventReport(
+                event,
+                runs,
+                stepsByRun,
+                { verbosity: verbosityFrom(rawArgs), truncate: false },
+                abortedCalls,
+            );
             process.stdout.write(args.raw === true ? markdown : renderMarkdown(markdown));
         } finally {
             await connection.close();

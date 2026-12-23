@@ -38,14 +38,13 @@ interface BashInput {
 const DEFAULT_TIMEOUT_MS = 30_000;
 /** Absolute hard cap on `timeout_ms`, per the tool spec. */
 const HARD_CAP_MS = 300_000;
-/** Fallback per-step budget (seconds) when `core.agentStepTimeout` is unset. */
+/** Fallback per-call budget (seconds) when `core.agentStepTimeout` is unset. */
 const STEP_TIMEOUT_FALLBACK_S = 150;
 /**
- * Headroom kept below the per-step timeout. The step timeout aborts the
- * *whole agentrun*; bash's own timer only kills the child and returns
- * control to the handler. Keeping bash's effective ceiling under the step
- * budget means a long command fails gracefully (as a tool result) instead
- * of taking the run down with it.
+ * Headroom kept below the scheduler's per-call tool timeout. That one only
+ * stops waiting; bash's own timer kills the child and returns the output so
+ * far. Keeping bash's effective ceiling below it means a long command ends
+ * for real instead of running on unattended.
  */
 const STEP_TIMEOUT_MARGIN_MS = 5_000;
 /** Per-stream capture cap; oversized output is truncated here (runTextTool also offloads). */

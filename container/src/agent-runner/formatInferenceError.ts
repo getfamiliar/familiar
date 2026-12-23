@@ -1,4 +1,5 @@
 import { APICallError } from "@ai-sdk/provider";
+import { StreamInterruptedError } from "../models/StreamedModelCall.js";
 
 /**
  * Render an inference error in a form that's useful both in the
@@ -16,6 +17,10 @@ import { APICallError } from "@ai-sdk/provider";
  * "Not Found".
  */
 export function formatInferenceError(err: unknown): string {
+    if (err instanceof StreamInterruptedError) {
+        // No status and no body to report: the answer broke off mid-stream.
+        return err.message;
+    }
     if (APICallError.isInstance(err)) {
         const status = err.statusCode ?? "?";
         const url = err.url ?? "(unknown URL)";

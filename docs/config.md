@@ -61,7 +61,7 @@ The platform minimum (`core.postgresPassword`, `core.defaultChatChannel`, `infer
 6. **Restarts the webserver** when a `webserver.*` key changed (stop, then start with the new settings — or stay stopped when `enabled` is now off).
 
 `familiar secrets set|delete` triggers the same reload with the changed secret names: the provider table is rebuilt, a changed `webserver/trusted-proxies/*` restarts the webserver, a changed `mcp/<id>/*` rebuilds that MCP server, and plugins whose manifest declares the name restart.
-7. **Publishes the agent settings.** The container fetches its passed config from the bastion at the start of every agentrun, so `inference.defaultModel`, `inference.aliases`, `inference.maxRetries`, `inference.concurrency`, `core.maxConcurrentAgentruns`, `core.agentStepTimeout`, `core.timezone`, the tool knobs and the debug captures apply from the next run on. Runs in progress keep their snapshot.
+7. **Publishes the agent settings.** The container fetches its passed config from the bastion at the start of every agentrun, so `inference.defaultModel`, `inference.aliases`, `inference.maxRetries`, the model call limits (`inference.firstTokenTimeout`, `inference.streamIdleTimeout`, `inference.requestTimeout`), `inference.concurrency`, `core.maxConcurrentAgentruns`, `core.agentStepTimeout`, `core.timezone`, the tool knobs and the debug captures apply from the next run on. Runs in progress keep their snapshot.
 
 ### Restart-only keys
 

@@ -45,15 +45,17 @@ export interface SchedulerSettings {
      */
     readonly timezone: string;
     /**
-     * Per-*step* wall-clock budget for `agent.generate()` progress.
-     * The Scheduler arms a single timer with this budget at start,
-     * resets it on every completed SDK step (via the
-     * `onStepFinished` callback the runner fires from the SDK's
-     * `onStepEnd`), and pauses it while a runner is parked on
-     * `waitForSubagent` (so a slow child handler does not consume
-     * the parent's step budget). The cap catches a single wedged
-     * step (hung tool call, stuck model) without penalising
-     * long-but-healthy runs of many short steps.
+     * Wall-clock budget (`core.agentStepTimeout`) with two uses:
+     *
+     * - per **tool call**: a call that exceeds it fails with a
+     *   `ToolTimeout` tool error, and the run goes on;
+     * - for whatever else a step does (building tools and prompts,
+     *   persisting): one timer, reset on every completed SDK step, that
+     *   aborts the run when it expires. It is stopped during model calls,
+     *   which have their own limits (see `StreamedModelCall.ts`), and
+     *   during tool calls.
+     *
+     * Both stop while the run is parked (subagent, approval, host wait).
      */
     readonly stepTimeoutMs: number;
     /** Default retry cap; overridden per-handler via YAML frontmatter. */
@@ -205,6 +207,14 @@ function hostWaiterKey(toolCallId: string): string {
     return `host:${toolCallId}`;
 }
 
+/** The time limit of one tool call in flight. */
+interface ToolDeadline {
+    /** Fails the tool call. */
+    readonly expire: () => void;
+    /** The running timer; `null` while the run is parked. */
+    handle: TimerHandle | null;
+}
+
 interface ActiveAgent {
     readonly id: string;
     /** Parent agentrun id, for the serial check's ancestor exemption. */
@@ -230,11 +240,15 @@ interface ActiveAgent {
     /** `true` while the runner is parked on at least one waiter. */
     paused: boolean;
     /**
-     * `true` while a model request waits for a free
-     * `inference.concurrency` slot. The step timer is stopped meanwhile;
-     * the run still counts as executing.
+     * Number of activities that watch their own time: model calls, waits
+     * for an `inference.concurrency` slot, tool calls. The step timer is
+     * stopped while there is one; the run still counts as executing.
      */
-    isWaitingForInference: boolean;
+    stepTimerHolds: number;
+    /** Tool calls in flight with their own time limit. */
+    readonly toolDeadlines: Set<ToolDeadline>;
+    /** `true` once the run has ended; no timer may be armed any more. */
+    isSettled: boolean;
     /**
      * Active per-step timeout. Re-armed on every completed step via
      * {@link AgentrunScheduler.resetStepTimeout}; cleared during pauses
@@ -511,7 +525,9 @@ export class AgentrunScheduler {
             expectedHostWaits: new Set(),
             settledHostWaits: new Set(),
             paused: false,
-            isWaitingForInference: false,
+            stepTimerHolds: 0,
+            toolDeadlines: new Set(),
+            isSettled: false,
             timeoutHandle: null,
             stepTimeoutMs: this.deps.settings().stepTimeoutMs,
         };
@@ -560,7 +576,10 @@ export class AgentrunScheduler {
         await agentRunBus.update(row.id, { state: "running" });
 
         active.paused = false;
-        active.timeoutHandle = this.armTimeout(active);
+        this.resetStepTimeout(active);
+        for (const deadline of active.toolDeadlines) {
+            this.armToolDeadline(active, deadline);
+        }
 
         // Resolve every parked waiter. Fetch each child's settled row
         // through the bus so the tool callback receives an up-to-date
@@ -621,6 +640,9 @@ export class AgentrunScheduler {
             if (active.timeoutHandle !== null) {
                 clock.clearTimeout(active.timeoutHandle);
                 active.timeoutHandle = null;
+            }
+            for (const deadline of active.toolDeadlines) {
+                this.stopToolDeadline(deadline);
             }
             active.paused = true;
             await agentRunBus.update(parentId, { state: "waiting" });
@@ -799,9 +821,13 @@ export class AgentrunScheduler {
         const { agentRunBus, log } = this.deps;
         const active = this.active.get(id);
         if (active) {
+            active.isSettled = true;
             if (active.timeoutHandle !== null) {
                 this.deps.clock.clearTimeout(active.timeoutHandle);
                 active.timeoutHandle = null;
+            }
+            for (const deadline of active.toolDeadlines) {
+                this.stopToolDeadline(deadline);
             }
             this.active.delete(id);
         }
@@ -976,7 +1002,7 @@ export class AgentrunScheduler {
      * the pause path just cleared.
      */
     private resetStepTimeout(active: ActiveAgent): void {
-        if (active.paused || active.isWaitingForInference) {
+        if (active.paused || active.isSettled || active.stepTimerHolds > 0) {
             return;
         }
         if (active.timeoutHandle !== null) {
@@ -987,22 +1013,89 @@ export class AgentrunScheduler {
     }
 
     /**
-     * Stop the step timer while a model request of `active` waits for a
-     * free `inference.concurrency` slot — queue time is not progress the
-     * run could have made.
+     * Stop the step timer for an activity with its own time limit (a model
+     * or tool call) or none (waiting for an inference slot). Every hold
+     * needs one {@link releaseStepTimer}.
      */
-    private onInferenceWaitStart(active: ActiveAgent): void {
-        active.isWaitingForInference = true;
+    private holdStepTimer(active: ActiveAgent): void {
+        active.stepTimerHolds++;
         if (active.timeoutHandle !== null) {
             this.deps.clock.clearTimeout(active.timeoutHandle);
             active.timeoutHandle = null;
         }
     }
 
-    /** Re-arm a fresh full step budget once the queued request got its slot. */
-    private onInferenceWaitEnd(active: ActiveAgent): void {
-        active.isWaitingForInference = false;
+    /** End one hold; the last one arms a fresh full step budget. */
+    private releaseStepTimer(active: ActiveAgent): void {
+        active.stepTimerHolds--;
         this.resetStepTimeout(active);
+    }
+
+    /**
+     * Run one tool call under the step budget. The clock stands still while
+     * the run is parked, and starts afresh when it resumes. On expiry only
+     * the call fails; the tool itself can't be stopped, so its action may
+     * still complete.
+     *
+     * @param active The run.
+     * @param toolName Agent-facing tool key.
+     * @param execute Starts the tool.
+     * @returns The tool's result.
+     * @throws ToolError `ToolTimeout` on expiry, else whatever the tool throws.
+     */
+    private async runWithToolTimeout(
+        active: ActiveAgent,
+        toolName: string,
+        execute: () => Promise<unknown>,
+    ): Promise<unknown> {
+        const { log } = this.deps;
+        const limitSeconds = Math.round(active.stepTimeoutMs / 1000);
+        let deadline: ToolDeadline | undefined;
+        this.holdStepTimer(active);
+        try {
+            return await new Promise<unknown>((resolve, reject) => {
+                deadline = {
+                    handle: null,
+                    expire: () => {
+                        log.warn(
+                            { agentrunId: active.id, tool: toolName, limitSeconds },
+                            `agentrun ${active.id}: tool ${toolName} did not answer within ${limitSeconds} s, the run goes on without its result`,
+                        );
+                        reject(
+                            new ToolError(
+                                "ToolTimeout",
+                                `${toolName} did not answer within ${limitSeconds} seconds. Its action may still complete in the background: check the actual state before you call it again, and prefer a smaller request.`,
+                            ),
+                        );
+                    },
+                };
+                active.toolDeadlines.add(deadline);
+                if (!active.paused) {
+                    this.armToolDeadline(active, deadline);
+                }
+                execute().then(resolve, reject);
+            });
+        } finally {
+            if (deadline !== undefined) {
+                this.stopToolDeadline(deadline);
+                active.toolDeadlines.delete(deadline);
+            }
+            this.releaseStepTimer(active);
+        }
+    }
+
+    /** Start (or restart) a tool call's timer with the full budget. */
+    private armToolDeadline(active: ActiveAgent, deadline: ToolDeadline): void {
+        this.stopToolDeadline(deadline);
+        deadline.handle = this.deps.clock.setTimeout(deadline.expire, active.stepTimeoutMs);
+    }
+
+    /** Stop a tool call's timer, if it runs. */
+    private stopToolDeadline(deadline: ToolDeadline): void {
+        if (deadline.handle !== null) {
+            this.deps.clock.clearTimeout(deadline.handle);
+            deadline.handle = null;
+        }
     }
 
     /**
@@ -1096,6 +1189,8 @@ export class AgentrunScheduler {
                     pluginNamespacesByKey: hostToolset.namespacesByKey,
                     mcpNamespacesByKey: mcpPool.mcpNamespacesByKey(),
                     toolRunContext,
+                    runWithToolTimeout: (toolName, execute) =>
+                        this.runWithToolTimeout(active, toolName, execute),
                     log,
                     toolCallBus,
                     fileReadBus,
@@ -1114,8 +1209,8 @@ export class AgentrunScheduler {
                 await stepBus.add(step);
             },
             onStepFinished: () => this.resetStepTimeout(active),
-            onInferenceWaitStart: () => this.onInferenceWaitStart(active),
-            onInferenceWaitEnd: () => this.onInferenceWaitEnd(active),
+            holdStepTimer: () => this.holdStepTimer(active),
+            releaseStepTimer: () => this.releaseStepTimer(active),
             listBanners: () => bannerBus.listActive(),
             stampModel: async (model, systemPrompt) => {
                 await agentRunBus.update(row.id, {

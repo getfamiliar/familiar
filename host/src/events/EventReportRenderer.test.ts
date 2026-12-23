@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
-import type { AgentRunRow, EventRow, StepResultRow } from "@getfamiliar/shared";
+import type { AgentRunRow, EventRow, InferenceEventRow, StepResultRow } from "@getfamiliar/shared";
 import { renderAgentrunReport, renderEventReport } from "./EventReportRenderer.js";
 
 function fakeEvent(over: Partial<EventRow> = {}): EventRow {
@@ -385,6 +385,44 @@ describe("renderEventReport — truncation & pending", () => {
         assert.match(md, /_\(no steps recorded\)_/);
         // No event-wide token total until the event settles.
         assert.ok(!md.includes("Tokens used across the event"));
+    });
+});
+
+describe("aborted model calls", () => {
+    const call: InferenceEventRow = {
+        id: "1",
+        provider: "p",
+        model: "m",
+        agentRunId: "3289",
+        outcome: "retryable",
+        statusCode: null,
+        errorExcerpt: "the model stopped sending",
+        durationMs: 341_000,
+        partialOutput: `START${"x".repeat(400)}END`,
+        occurredAt: new Date(0),
+    };
+
+    it("shows the reason, the runtime and the end of the output", () => {
+        const { event, runs, stepsByRun } = buildTree();
+        const calls = new Map([["3289", [call, { ...call, id: "2", partialOutput: "" }]]]);
+        const md = renderEventReport(
+            event,
+            runs,
+            stepsByRun,
+            { verbosity: 0, truncate: true },
+            calls,
+        );
+        assert.match(md, /### Aborted model calls/);
+        assert.match(md, /`p\/m` after 341 s: the model stopped sending/);
+        assert.match(md, /> …x+END/);
+        assert.ok(!md.includes("START"));
+        assert.match(md, /no output had arrived/);
+    });
+
+    it("adds no section when there are none", () => {
+        const { event, runs, stepsByRun } = buildTree();
+        const md = renderEventReport(event, runs, stepsByRun, { verbosity: 0, truncate: true });
+        assert.ok(!md.includes("Aborted model calls"));
     });
 });
 

@@ -6,7 +6,7 @@
 
 | Group | What lives there |
 | --- | --- |
-| `core` | `defaultChatChannel`, `timezone`, `defaultCalendar`, `agentStepTimeout` (seconds per step), `toolCallOffloadingLimit`, `maxToolDescriptionChars`, `toolDefinitionsContextFraction`, `toolHeuristicRunWindow`, `logSystemPrompt`, `writablePaths` (restart-only), `postgresPassword` (secret, restart-only). |
+| `core` | `defaultChatChannel`, `timezone`, `defaultCalendar`, `agentStepTimeout` (seconds per tool call), `toolCallOffloadingLimit`, `maxToolDescriptionChars`, `toolDefinitionsContextFraction`, `toolHeuristicRunWindow`, `logSystemPrompt`, `writablePaths` (restart-only), `postgresPassword` (secret, restart-only). |
 | `inference` | `defaultProvider`, `defaultModel`, `aliases` (name → `provider/model`, used as `model: <alias>` in handlers), `maxRetries`, `outputFallbackPercentage`, `contextManagement.thresholdPercentage`, debug captures. API keys are not in `config.yml`: they live in the secret store as `inference/keys/<provider>`. |
 | `mail` | `allowSend`, `recipientWhitelist`, `emitEventsInDev`. |
 | `calendar` | `allowAttendees`, `emitEventsInDev`. |

@@ -256,6 +256,12 @@ export interface ToolsFactoryContext {
      */
     readonly toolRunContext?: ToolRunContext;
     /**
+     * Runs one tool call under the per-call time limit
+     * (`core.agentStepTimeout`). Absent in test / catalog paths, which
+     * then call tools without a limit.
+     */
+    readonly runWithToolTimeout?: RunWithToolTimeout;
+    /**
      * Logger child for resolution diagnostics. Resolution errors throw
      * so the agentrun fails loud; warnings are not currently
      * emitted (kept for future use).
@@ -323,6 +329,19 @@ export type ApprovalGate = (
     toolKey: string,
     args: unknown,
     toolCallId: string | undefined,
+) => Promise<unknown>;
+
+/**
+ * Runs one tool call and gives up waiting after the per-call time limit.
+ *
+ * @param toolName Agent-facing tool key, for the message.
+ * @param execute Starts the tool.
+ * @returns The tool's result.
+ * @throws ToolError `ToolTimeout` when the limit expired, else whatever the tool throws.
+ */
+export type RunWithToolTimeout = (
+    toolName: string,
+    execute: () => Promise<unknown>,
 ) => Promise<unknown>;
 
 /**
@@ -452,6 +471,7 @@ export class ToolsFactory {
                 level,
                 privileged,
                 context.approvalGate,
+                context.runWithToolTimeout,
             );
         }
 
@@ -929,7 +949,8 @@ function buildToolCallRecorder(
 
 /**
  * Wrap one pool tool: clamp its description to `maxDescriptionChars`
- * and record each invocation's outcome. `successful` is "execute did
+ * run each call under the per-call time limit, and record each
+ * invocation's outcome. `successful` is "execute did
  * not throw" — a hard throw is the clean "don't preload this" signal;
  * tools that report errors in-band still count as successful (a known
  * limitation of this first cut). Tools without an `execute` (not
@@ -943,6 +964,7 @@ function wrapTool(
     level: ToolLevel,
     privileged: boolean,
     approvalGate: ApprovalGate | undefined,
+    runWithToolTimeout: RunWithToolTimeout = (_toolName, execute) => execute(),
 ): Tool {
     const description = clampDescription(toolDescriptionText(original), maxDescriptionChars);
     const originalExecute = original.execute as
@@ -973,10 +995,11 @@ function wrapTool(
                 );
             }
             try {
-                const result =
+                const result = await runWithToolTimeout(name, async () =>
                     isApprovalTool && approvalGate !== undefined
-                        ? await approvalGate(name, args, toolCallIdOf(options))
-                        : await originalExecute(args, options);
+                        ? approvalGate(name, args, toolCallIdOf(options))
+                        : originalExecute(args, options),
+                );
                 record(name, true);
                 return result;
             } catch (err) {

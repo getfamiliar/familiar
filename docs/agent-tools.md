@@ -176,10 +176,10 @@ Shape the result for the agent:
 
 ## Suspending host tools
 
-A host tool must not block its HTTP call for long: the container's step timer (`core.agentStepTimeout`, default 150 s) keeps running while a call is in flight. A tool that has to wait for something outside the agent's control — typically the user — suspends instead (`shared/src/ToolSuspend.ts`):
+A host tool must not block its HTTP call for long: after `core.agentStepTimeout` (default 150 s) the container stops waiting, and the agent gets a `ToolTimeout` error while the tool may still be working. A tool that has to wait for something outside the agent's control — typically the user — suspends instead (`shared/src/ToolSuspend.ts`):
 
 1. `execute` validates its arguments, calls `const suspension = await callCtx.suspend()` (this persists a row in `tool_waits` for the model's tool call), stores `suspension.waitId` wherever its own state lives, and returns `suspension`.
-2. The gateway answers `{ suspended: { waitId } }`. The container parks the run like an approval wait: state `waiting`, no slot held, step timer off.
+2. The gateway answers `{ suspended: { waitId } }`. The container parks the run like an approval wait: state `waiting`, no slot held, tool timeout off.
 3. When the tool can answer, host or plugin code calls `ctx.toolWaits.settle(waitId)`. The UPDATE NOTIFYs `tool_waits_settled`, which wakes the run.
 4. The container POSTs `/plugin-tools/<key>/resume`, and the tool's `resume(waitId, args, callCtx)` returns the result the model sees, throws a `ToolError`, or suspends again.
 

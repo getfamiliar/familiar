@@ -101,6 +101,7 @@ export function lintConfigFile(path: string): ConfigLintResult {
     lintPluginWhitelist(config, errors);
     optionalPipRequirements(config, "python.packages", errors);
     optionalNonNegativeInt(config, "inference.maxRetries", warnings);
+    lintModelCallLimits(config, warnings);
     optionalBool(config, "inference.captureModelHttpRequestBodies", warnings);
     optionalPositiveInt(config, "inference.llmDebugRetentionDays", warnings);
     optionalBool(config, "inference.captureRawStepResultToDatabase", warnings);
@@ -323,6 +324,30 @@ function optionalPositiveInt(
     }
     if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
         warnings.push(`${path} should be a positive integer (got ${describe(value)}).`);
+    }
+}
+
+/** Seconds of silence after which node's `fetch` gives up on its own. */
+const FETCH_SILENCE_LIMIT_SECONDS = 300;
+
+/**
+ * Validate the time limits of a model call. The two silence limits have no
+ * effect from {@link FETCH_SILENCE_LIMIT_SECONDS} on, because node's
+ * `fetch` closes a silent connection by then.
+ *
+ * @param root Parsed config root.
+ * @param warnings Warning sink.
+ */
+function lintModelCallLimits(root: Record<string, unknown>, warnings: string[]): void {
+    optionalPositiveInt(root, "inference.requestTimeout", warnings);
+    for (const path of ["inference.firstTokenTimeout", "inference.streamIdleTimeout"]) {
+        optionalPositiveInt(root, path, warnings);
+        const value = readPath(root, path);
+        if (typeof value === "number" && value >= FETCH_SILENCE_LIMIT_SECONDS) {
+            warnings.push(
+                `${path} should stay below ${FETCH_SILENCE_LIMIT_SECONDS} (got ${value}): a silent connection is closed after ${FETCH_SILENCE_LIMIT_SECONDS} s anyway.`,
+            );
+        }
     }
 }
 

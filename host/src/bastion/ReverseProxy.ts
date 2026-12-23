@@ -5,7 +5,7 @@ import { request as httpsRequest } from "node:https";
 import { join } from "node:path";
 import { PassThrough, type Transform } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
-import { BASTION_TOKEN_HEADER, type Logger } from "@getfamiliar/shared";
+import { BASTION_TOKEN_HEADER, LLM_CAPTURE_ID_HEADER, type Logger } from "@getfamiliar/shared";
 import type { ResolvedProvider } from "../models/ProviderResolution.js";
 import type { Bastion, BastionModule } from "./Bastion.js";
 import { NPM_PROVIDER_PROFILES, resolveUpstreamBase } from "./NpmProviderProfiles.js";
@@ -44,6 +44,8 @@ export interface ReverseProxyConfig {
      * named `<isoTs>-<reqId>.req.log` / `.resp.log`.
      */
     readonly captureDir?: string;
+    /** Opens the upstream request; defaults to `https.request`. Replaced in tests. */
+    readonly requestUpstream?: typeof httpsRequest;
 }
 
 /**
@@ -165,6 +167,12 @@ export class ReverseProxy implements BastionModule {
      * Forward a single request to the provider's upstream with auth
      * injection, streaming the response (and request body) so SSE and
      * large uploads pass through untouched.
+     *
+     * An abort travels in both directions: when the client goes away the
+     * upstream request is destroyed, so the provider stops generating (and
+     * billing, and holding a concurrency slot); when the upstream breaks
+     * off mid-body the client connection is destroyed instead of hanging.
+     * Either way the capture is closed with a marker after the partial body.
      */
     private forward(
         req: IncomingMessage,
@@ -189,7 +197,10 @@ export class ReverseProxy implements BastionModule {
         const fullUrl = `${url.origin}${path}`;
         const capture = this.openCapture(req.method ?? "GET", fullUrl, headers);
 
-        const upstream = httpsRequest(
+        /** Why the exchange broke off; `null` while it is intact. */
+        let abortReason: string | null = null;
+        const requestUpstream = this.config.requestUpstream ?? httpsRequest;
+        const upstream = requestUpstream(
             {
                 method: req.method,
                 hostname: upstreamHost,
@@ -198,7 +209,21 @@ export class ReverseProxy implements BastionModule {
                 headers,
             },
             (upstreamRes) => {
-                res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
+                upstreamRes.on("error", (err) => {
+                    if (abortReason !== null) {
+                        return;
+                    }
+                    abortReason = `upstream broke off: ${err.message}`;
+                    this.config.log.warn(
+                        `llm proxy: ${upstreamHost} broke off the response mid-body: ${err.message}`,
+                    );
+                    capture?.closeAborted?.();
+                    res.destroy();
+                });
+                res.writeHead(upstreamRes.statusCode ?? 502, {
+                    ...upstreamRes.headers,
+                    ...(capture === undefined ? {} : { [LLM_CAPTURE_ID_HEADER]: capture.reqId }),
+                });
                 if (capture !== undefined) {
                     const respBody = writeResponseHeader(capture.respFile, upstreamRes);
                     // Tap raw bytes from upstream → respTap → client.
@@ -214,14 +239,31 @@ export class ReverseProxy implements BastionModule {
                         this.config.log,
                         capture.reqId,
                     );
+                    capture.closeAborted = () => {
+                        if (decompressor === null) {
+                            respBody.abort(abortReason ?? "aborted");
+                            return;
+                        }
+                        // Flushes what is still buffered; ends in the "error"
+                        // (truncated input) or "end" handler below.
+                        decompressor.end();
+                    };
                     if (decompressor !== null) {
                         decompressor.on("data", (chunk: Buffer) => {
                             respBody.write(chunk);
                         });
                         decompressor.on("end", () => {
+                            if (abortReason !== null) {
+                                respBody.abort(abortReason);
+                                return;
+                            }
                             respBody.end();
                         });
                         decompressor.on("error", (err) => {
+                            if (abortReason !== null) {
+                                respBody.abort(abortReason);
+                                return;
+                            }
                             this.config.log.error(
                                 `llm proxy capture ${capture.reqId} decompress error: ${err.message}`,
                             );
@@ -271,6 +313,9 @@ export class ReverseProxy implements BastionModule {
         );
 
         upstream.on("error", (err) => {
+            if (abortReason !== null) {
+                return;
+            }
             this.config.log.error(`llm proxy upstream error from ${upstreamHost}: ${err.message}`);
             if (capture !== undefined) {
                 if (capture.respBody !== undefined) {
@@ -286,7 +331,20 @@ export class ReverseProxy implements BastionModule {
             res.end(`upstream error: ${err.message}`);
         });
 
-        req.on("aborted", () => {
+        // Not `req.on("aborted")`: that no longer fires once the request
+        // body has been read, i.e. for every client that gives up waiting.
+        res.on("close", () => {
+            if (res.writableFinished || abortReason !== null) {
+                return;
+            }
+            abortReason = "client aborted the request";
+            if (capture !== undefined) {
+                if (capture.closeAborted !== undefined) {
+                    capture.closeAborted();
+                } else {
+                    capture.respFile.end(`[${abortReason} before the response started]\n`);
+                }
+            }
             upstream.destroy();
         });
 
@@ -367,7 +425,14 @@ export class ReverseProxy implements BastionModule {
         reqFile.write(formatHeaderBlock(`${method} ${fullUrl}`, safeHeaders));
         const reqBody = new BodyCapture(reqFile, pickContentType(safeHeaders));
         this.config.log.info(`llm proxy capture ${reqId} → ${reqPath} / ${respPath}`);
-        return { reqId, reqFile, respFile, reqBody, respBody: undefined };
+        return {
+            reqId,
+            reqFile,
+            respFile,
+            reqBody,
+            respBody: undefined,
+            closeAborted: undefined,
+        };
     }
 }
 
@@ -385,6 +450,11 @@ interface CaptureHandles {
      * writes a plain error line straight to {@link respFile}.
      */
     respBody: BodyCapture | undefined;
+    /**
+     * Closes the response capture after the exchange broke off, keeping the
+     * partial body. Set together with {@link respBody}.
+     */
+    closeAborted: (() => void) | undefined;
 }
 
 /**
@@ -563,7 +633,7 @@ class BodyCapture {
             this.file.write(Buffer.concat(this.buffer));
         }
         this.buffer = null;
-        this.file.write(`[${message}]\n`);
+        this.file.write(`\n[${message}]\n`);
         this.file.end();
     }
 }

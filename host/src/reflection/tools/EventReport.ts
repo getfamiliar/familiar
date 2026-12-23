@@ -1,6 +1,7 @@
 import {
     AgentRunBus,
     EventBus,
+    InferenceEventBus,
     type PluginTool,
     runTextTool,
     StepResultBus,
@@ -81,10 +82,20 @@ export function buildEventReportTool(
                     stepsByRun.set(run.id, await steps.listByAgentRunId(run.id));
                 }
 
-                return renderEventReport(event, runs, stepsByRun, {
-                    verbosity: normalizeVerbosity(args.verbosity),
-                    truncate: args.truncate ?? true,
-                });
+                const abortedCalls = await new InferenceEventBus(connection).listAbortedCallsByRun(
+                    runs.map((run) => run.id),
+                );
+
+                return renderEventReport(
+                    event,
+                    runs,
+                    stepsByRun,
+                    {
+                        verbosity: normalizeVerbosity(args.verbosity),
+                        truncate: args.truncate ?? true,
+                    },
+                    abortedCalls,
+                );
             }, callCtx.toolRunContext),
     };
 }

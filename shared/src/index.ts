@@ -46,7 +46,7 @@ export {
     formatBannerTime,
     type NewBanner,
 } from "./BannerBus.js";
-export { BASTION_TOKEN_HEADER } from "./BastionAuth.js";
+export { BASTION_TOKEN_HEADER, LLM_CAPTURE_ID_HEADER } from "./BastionAuth.js";
 export {
     buildCalendarEventId,
     type CalendarApi,

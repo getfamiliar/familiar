@@ -1,4 +1,4 @@
-import type { AgentRunRow, EventRow, StepResultRow } from "@getfamiliar/shared";
+import type { AgentRunRow, EventRow, InferenceEventRow, StepResultRow } from "@getfamiliar/shared";
 
 /**
  * Pure, DB-free renderer for an event's agentrun tree as a single
@@ -55,8 +55,13 @@ interface RenderCtx {
     readonly childrenByParent: Map<string, AgentRunRow[]>;
     /** Steps for an agentrun, keyed by agentrun id, in step order. */
     readonly stepsByRun: Map<string, readonly StepResultRow[]>;
+    /** Aborted model calls, keyed by agentrun id, oldest first. */
+    readonly abortedCallsByRun: AbortedCallsByRun;
     readonly opts: RenderOptions;
 }
+
+/** Aborted model calls per agentrun id (`InferenceEventBus.listAbortedCallsByRun`). */
+export type AbortedCallsByRun = ReadonlyMap<string, readonly InferenceEventRow[]>;
 
 /** How the current agentrun block is positioned in the document. */
 interface BlockRole {
@@ -83,6 +88,7 @@ type StepAttachment =
  * @param runs Every agentrun in the event's tree (root + descendants).
  * @param stepsByRun Steps per agentrun id, in step order.
  * @param opts Verbosity and truncation knobs.
+ * @param abortedCallsByRun Aborted model calls per agentrun id.
  * @returns The rendered markdown document (trailing newline included).
  */
 export function renderEventReport(
@@ -90,8 +96,9 @@ export function renderEventReport(
     runs: readonly AgentRunRow[],
     stepsByRun: Map<string, readonly StepResultRow[]>,
     opts: RenderOptions,
+    abortedCallsByRun: AbortedCallsByRun = new Map(),
 ): string {
-    const ctx = buildCtx(runs, stepsByRun, opts);
+    const ctx = buildCtx(runs, stepsByRun, opts, abortedCallsByRun);
     const lines: string[] = [];
 
     lines.push(`# Event #${event.id} (created ${formatTs(event.createdAt)})`);
@@ -156,6 +163,7 @@ export function renderEventReport(
  *   tree; non-descendants are simply never reached).
  * @param stepsByRun Steps per agentrun id, in step order.
  * @param opts Verbosity and truncation knobs.
+ * @param abortedCallsByRun Aborted model calls per agentrun id.
  * @returns The rendered markdown document (trailing newline included).
  */
 export function renderAgentrunReport(
@@ -163,8 +171,9 @@ export function renderAgentrunReport(
     runs: readonly AgentRunRow[],
     stepsByRun: Map<string, readonly StepResultRow[]>,
     opts: RenderOptions,
+    abortedCallsByRun: AbortedCallsByRun = new Map(),
 ): string {
-    const ctx = buildCtx(runs, stepsByRun, opts);
+    const ctx = buildCtx(runs, stepsByRun, opts, abortedCallsByRun);
     return joinDocument(renderAgentrunBlock(root, ctx, { nested: false, label: "Agentrun" }));
 }
 
@@ -224,6 +233,8 @@ function renderAgentrunBlock(run: AgentRunRow, ctx: RenderCtx, role: BlockRole):
     for (const step of steps) {
         renderStep(lines, step, ctx, attachmentsByStep.get(step.id) ?? []);
     }
+
+    pushAbortedCalls(lines, ctx.abortedCallsByRun.get(run.id) ?? [], ctx.opts);
 
     // Any child we couldn't tie to a tool call is rendered after the last
     // step so the report stays complete.
@@ -416,6 +427,7 @@ function buildCtx(
     runs: readonly AgentRunRow[],
     stepsByRun: Map<string, readonly StepResultRow[]>,
     opts: RenderOptions,
+    abortedCallsByRun: AbortedCallsByRun,
 ): RenderCtx {
     const childrenByParent = new Map<string, AgentRunRow[]>();
     for (const run of runs) {
@@ -429,7 +441,47 @@ function buildCtx(
     for (const arr of childrenByParent.values()) {
         arr.sort((a, b) => Number(a.id) - Number(b.id));
     }
-    return { childrenByParent, stepsByRun, opts };
+    return { childrenByParent, stepsByRun, abortedCallsByRun, opts };
+}
+
+/**
+ * Push the model calls that were cut off or broke off, with what the model
+ * had produced by then. They belong to no recorded step: a step is stored
+ * only once its answer is complete. Nothing is pushed when there are none.
+ *
+ * @param lines Output lines.
+ * @param calls The run's aborted calls, oldest first.
+ * @param opts Render options; truncation keeps the end of the output.
+ */
+function pushAbortedCalls(
+    lines: string[],
+    calls: readonly InferenceEventRow[],
+    opts: RenderOptions,
+): void {
+    if (calls.length === 0) {
+        return;
+    }
+    lines.push("");
+    lines.push("### Aborted model calls");
+    lines.push("");
+    for (const call of calls) {
+        const seconds = call.durationMs === null ? "?" : Math.round(call.durationMs / 1000);
+        lines.push(
+            `**${formatTs(call.occurredAt)}** — \`${call.provider}/${call.model}\` after ${seconds} s: ${call.errorExcerpt ?? "no reason recorded"}`,
+        );
+        lines.push("");
+        const output = call.partialOutput ?? "";
+        if (output.length === 0) {
+            lines.push("_(no output had arrived)_");
+        } else {
+            const isCut = opts.truncate && output.length > TRUNCATE_PROSE_CHARS;
+            pushBlockquote(
+                lines,
+                escapeReasoningMarkdown(isCut ? `…${output.slice(-TRUNCATE_PROSE_CHARS)}` : output),
+            );
+        }
+        lines.push("");
+    }
 }
 
 /**

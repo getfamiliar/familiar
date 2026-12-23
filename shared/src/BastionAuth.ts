@@ -13,3 +13,10 @@
  * browser pages on the host from reaching it.
  */
 export const BASTION_TOKEN_HEADER = "x-familiar-bastion-token";
+
+/**
+ * Response header the LLM reverse proxy adds while body capture is on: the
+ * id of the capture pair (`tmp/llm-debug/<id>.req.log` / `.resp.log`), so
+ * the container's log can name the file that belongs to a model call.
+ */
+export const LLM_CAPTURE_ID_HEADER = "x-familiar-capture-id";

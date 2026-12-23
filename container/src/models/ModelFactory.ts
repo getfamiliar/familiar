@@ -94,6 +94,8 @@ const NPM_MODEL_BUILDERS: Readonly<
             apiKey: PLACEHOLDER_API_KEY,
             baseURL,
             headers,
+            // Without it a streamed answer reports no token usage.
+            includeUsage: true,
         });
         return (id) => client.languageModel(id);
     },

@@ -1,15 +1,17 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import type { AgentRunRow, EventRow } from "@getfamiliar/shared";
+import { type AgentRunRow, type EventRow, ToolError } from "@getfamiliar/shared";
 import {
     MockAgentRunBus,
     MockBusStore,
     MockEventBus,
     MockLogger,
 } from "@getfamiliar/shared/testing";
+import { jsonSchema, type ToolSet, tool } from "ai";
 import { AgentrunScheduler, type SchedulerDeps } from "./AgentrunScheduler.js";
 import type { AgentRunnerContext } from "./agent-runner/AgentRunner.js";
 import { RetryableModelException } from "./agent-runner/RetryableModelException.js";
+import { StepBudget } from "./agent-runner/StepBudget.js";
 import { StepLimitReachedError } from "./agent-runner/StepLimitReachedError.js";
 import { buildRunnerFactory, type MockBehavior } from "./testing/MockAgentRunner.js";
 import { MockClock } from "./testing/MockClock.js";
@@ -41,6 +43,15 @@ function waitForTerminal(
     });
 }
 
+/** A gate a behavior awaits until the test opens it. */
+function gate(): { readonly wait: Promise<void>; readonly open: () => void } {
+    let open = () => {};
+    const wait = new Promise<void>((resolve) => {
+        open = resolve;
+    });
+    return { wait, open };
+}
+
 interface Harness {
     readonly scheduler: AgentrunScheduler;
     readonly store: MockBusStore;
@@ -62,6 +73,8 @@ interface HarnessOptions {
     readonly serialKeyFor?: SchedulerDeps["serialKeyFor"];
     readonly approvalClient?: SchedulerDeps["approvalClient"];
     readonly subscribeHostWaits?: SchedulerDeps["subscribeHostWaits"];
+    /** Host tools every run gets. */
+    readonly tools?: ToolSet;
 }
 
 /**
@@ -87,11 +100,13 @@ function buildHarness(opts: HarnessOptions): Harness {
     const mcpPool = {
         tools: () => ({}),
         mcpKeysById: () => new Map<string, ReadonlySet<string>>(),
+        mcpLevelsByKey: () => new Map(),
+        mcpNamespacesByKey: () => new Map(),
         refreshIfChanged: async () => {},
     };
     const hostToolsClient = {
         tools: async () => ({
-            tools: {},
+            tools: opts.tools ?? {},
             keysById: new Map<string, ReadonlySet<string>>(),
         }),
     };
@@ -657,6 +672,165 @@ describe("AgentrunScheduler — timeouts", () => {
     });
 });
 
+/**
+ * Build the run's tools through the Scheduler and call one, like the SDK does.
+ *
+ * @param ctx The run's context.
+ * @param name Tool key.
+ * @returns The tool's result.
+ */
+async function callTool(ctx: AgentRunnerContext, name: string): Promise<unknown> {
+    const tools = await ctx.buildTools(
+        [name],
+        10_000,
+        "test/index.md",
+        undefined,
+        false,
+        new StepBudget(15, 60),
+    );
+    const execute = tools[name]?.execute as (args: unknown, options: unknown) => Promise<unknown>;
+    return execute({}, { toolCallId: "c1", messages: [] });
+}
+
+/** A tool with the given body. */
+function toolOf(execute: () => Promise<unknown>): ToolSet[string] {
+    return tool({
+        description: "test tool",
+        inputSchema: jsonSchema<Record<string, never>>({ type: "object" }),
+        execute,
+    });
+}
+
+/** Let real async work (tool building) finish while the mock clock stands still. */
+async function settleRealWork(): Promise<void> {
+    for (let i = 0; i < 20; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+    }
+}
+
+describe("AgentrunScheduler — tool timeouts", () => {
+    it("fails only the call of a hanging tool; the run goes on", async () => {
+        const harness = buildHarness({
+            tools: { test_hang: toolOf(() => new Promise(() => undefined)) },
+            behaviors: {
+                index: async (ctx) => {
+                    try {
+                        await callTool(ctx, "test_hang");
+                        return "no timeout";
+                    } catch (err) {
+                        assert.ok(err instanceof ToolError, String(err));
+                        assert.equal(ctx.signal.aborted, false);
+                        return `${err.code}: ${err.message}`;
+                    }
+                },
+            },
+            stepTimeoutMs: 1_000,
+        });
+        try {
+            const { root } = await seedRootAgentrun(harness.eventBus, harness.agentRunBus, "index");
+            await settleRealWork();
+            harness.clock.advance(1_000);
+            const settled = await waitForTerminal(harness.agentRunBus, harness.store, root.id);
+            assert.equal(settled.error, null);
+            assert.match(
+                settled.resultText ?? "",
+                /^ToolTimeout: test_hang did not answer within 1 s/,
+            );
+        } finally {
+            await harness.stop();
+        }
+    });
+
+    it("stops the tool's clock while the run is parked", async () => {
+        let agentRunBus!: MockAgentRunBus;
+        const child = gate();
+        let parentCtx!: AgentRunnerContext;
+        const harness = buildHarness({
+            tools: {
+                test_delegate: toolOf(async () => {
+                    const row = await agentRunBus.add({
+                        eventId: parentCtx.row.eventId,
+                        parentAgentrunId: parentCtx.row.id,
+                        topic: "slow",
+                        payload: {},
+                        privileged: false,
+                        calltype: "started",
+                    });
+                    return (await parentCtx.waitForSubagent(row.id)).resultText;
+                }),
+            },
+            behaviors: {
+                index: async (ctx) => {
+                    parentCtx = ctx;
+                    return `got ${await callTool(ctx, "test_delegate")}`;
+                },
+                slow: async (ctx) => {
+                    // Like a long model call: it watches its own time.
+                    ctx.holdStepTimer();
+                    await child.wait;
+                    ctx.releaseStepTimer();
+                    return "child result";
+                },
+            },
+            stepTimeoutMs: 1_000,
+        });
+        agentRunBus = harness.agentRunBus;
+        try {
+            const { root } = await seedRootAgentrun(harness.eventBus, harness.agentRunBus, "index");
+            await settleRealWork();
+            assert.equal(harness.store.agentruns.get(root.id)?.state, "waiting");
+            harness.clock.advance(10_000);
+            await settleRealWork();
+            child.open();
+            const settled = await waitForTerminal(harness.agentRunBus, harness.store, root.id);
+            assert.equal(settled.state, "done");
+            assert.equal(settled.resultText, "got child result");
+        } finally {
+            child.open();
+            await harness.stop();
+        }
+    });
+
+    it("keeps the step timer stopped until the last hold ends, then arms it afresh", async () => {
+        const first = gate();
+        const second = gate();
+        const harness = buildHarness({
+            behaviors: {
+                index: async (ctx) => {
+                    const aborted = new Promise<never>((_, reject) => {
+                        ctx.signal.addEventListener("abort", () => reject(ctx.signal.reason));
+                    });
+                    ctx.holdStepTimer();
+                    ctx.holdStepTimer();
+                    await first.wait;
+                    ctx.releaseStepTimer();
+                    await second.wait;
+                    ctx.releaseStepTimer();
+                    return aborted;
+                },
+            },
+            stepTimeoutMs: 1_000,
+        });
+        try {
+            const { root } = await seedRootAgentrun(harness.eventBus, harness.agentRunBus, "index");
+            await settleRealWork();
+            first.open();
+            await settleRealWork();
+            harness.clock.advance(10_000);
+            await settleRealWork();
+            assert.equal(harness.store.agentruns.get(root.id)?.state, "running");
+            second.open();
+            await settleRealWork();
+            harness.clock.advance(1_000);
+            const settled = await waitForTerminal(harness.agentRunBus, harness.store, root.id);
+            assert.equal(settled.state, "failed");
+            assert.match(settled.error ?? "", /step timed out/i);
+        } finally {
+            await harness.stop();
+        }
+    });
+});
+
 describe("AgentrunScheduler — step limit", () => {
     it("settles failed with an explanatory error when the runner hits the step budget", async () => {
         const harness = buildHarness({
@@ -813,15 +987,6 @@ describe("AgentrunScheduler — concurrency control", () => {
 });
 
 describe("AgentrunScheduler — parallel execution", () => {
-    /** A gate a behavior awaits until the test opens it. */
-    function gate(): { readonly wait: Promise<void>; readonly open: () => void } {
-        let open = () => {};
-        const wait = new Promise<void>((resolve) => {
-            open = resolve;
-        });
-        return { wait, open };
-    }
-
     it("starts independent rows at once under the default cap", async () => {
         const blocker = gate();
         const harness = buildHarness({
@@ -993,12 +1158,12 @@ describe("AgentrunScheduler — parallel execution", () => {
         const harness = buildHarness({
             behaviors: {
                 index: async (ctx) => {
-                    ctx.onInferenceWaitStart();
+                    ctx.holdStepTimer();
                     const aborted = new Promise<never>((_, reject) => {
                         ctx.signal.addEventListener("abort", () => reject(ctx.signal.reason));
                     });
                     await Promise.race([slot.wait, aborted]);
-                    ctx.onInferenceWaitEnd();
+                    ctx.releaseStepTimer();
                     return "ok";
                 },
             },

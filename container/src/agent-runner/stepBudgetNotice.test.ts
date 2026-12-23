@@ -26,6 +26,8 @@ describe("buildStepBudgetNotice — 15-step cap", () => {
 
         const at2 = buildStepBudgetNotice(13, MAX); // remaining = 2
         assert.ok(at2?.includes("only 2 steps"), at2 ?? "(null)");
+        // Bundling everything into one step is what makes such a step run away.
+        assert.match(at3 ?? "", /not squeeze the remaining work into one huge step/);
     });
 
     it("switches to the last-turn notice on the final step", () => {

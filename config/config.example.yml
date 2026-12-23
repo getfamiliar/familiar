@@ -47,14 +47,14 @@ core:
   # counts the reads within this window. Optional; falls back to 14.
   # fileReadRetentionDays: 14
 
-  # Hard cap (seconds) on a *single SDK step* of `agent.generate()`.
-  # The timer resets on every completed step (and pauses while the
-  # runner is parked on `start_subagent`/`waitForSubagent`), so this
-  # bounds the slowest single step — catching a wedged tool call or
-  # stuck model — without penalising long-but-healthy runs of many
-  # short steps. The Scheduler aborts the runner's signal with an
-  # `AgentRunTimeoutError` when the budget expires, settling the
-  # agentrun `failed` with a clear `agentrun step timed out` message.
+  # Time limit (seconds) for a *single tool call* of an agent run. A
+  # call that exceeds it fails with a `ToolTimeout` error the agent can
+  # react to; the run goes on. The clock stands still while the run is
+  # parked (subagent, approval, waiting for the user). Model calls are
+  # not covered, they have their own limits: `inference.firstTokenTimeout`,
+  # `inference.streamIdleTimeout` and `inference.requestTimeout`. The same
+  # value guards the rest of a step (building tools and prompts); only
+  # there an expiry fails the run with `agentrun step timed out`.
   # Optional; falls back to 150 when omitted.
   # agentStepTimeout: 150
 
@@ -245,6 +245,22 @@ inference:
   # retries for one handler without changing the global default).
   # maxRetries: 10
 
+  # Time limits (seconds) of one model call. Answers are streamed
+  # internally, so a model may think for minutes as long as something
+  # arrives. A call that hits a limit is repeated once within the same
+  # step (after `requestTimeout` with a note to take a smaller step);
+  # only then the run fails. What an aborted call had produced is shown
+  # by `familiar events report`.
+  #
+  # Longest silence before the answer starts. Generous, because some
+  # providers don't stream the reasoning. Keep it below 300: node closes
+  # a silent connection by then.
+  # firstTokenTimeout: 240
+  # Longest silence once the answer is arriving. Keep it below 300, too.
+  # streamIdleTimeout: 120
+  # Longest runtime of one call, against a model that never stops thinking.
+  # requestTimeout: 900
+
   # Maximum concurrent model requests per provider or per model, for
   # providers with a concurrency limit (e.g. a plan with one slot for
   # large models). Keys are a provider id (`deepseek`) or a
@@ -286,7 +302,9 @@ inference:
   # `/llm/<provider>/*` call are written to `tmp/llm-debug/`
   # alongside a small header (status, sanitized request headers).
   # Off by default; turn on temporarily to debug tool-call parsing
-  # or other model-behavior issues, then turn off again. The
+  # or other model-behavior issues, then turn off again. Agent runs
+  # stream, so their response dump is the raw event stream, written as
+  # it arrives; an aborted call ends with a marker line. The
   # auth headers (`Authorization`, `x-api-key`, `x-goog-api-key`)
   # are redacted in the dumps.
   # captureModelHttpRequestBodies: false

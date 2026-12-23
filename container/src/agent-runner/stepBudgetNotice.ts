@@ -20,7 +20,7 @@ export const STEP_BUDGET_WARNING_THRESHOLD = 3;
  * countdown. Forces a final answer instead of another tool call.
  */
 export const LAST_TURN_NOTICE =
-    "This is your last turn, you MUST produce the final output in this turn!";
+    "This is your last turn, you MUST produce the final output in this turn! If the work is not finished, say plainly what is done and what is missing.";
 
 /** Hint on asking for more steps, appended to the countdown while the budget can grow. */
 const EXTEND_HINT =
@@ -61,7 +61,7 @@ export function buildStepBudgetNotice(
         return canExtend ? LAST_TURN_EXTENDABLE_NOTICE : LAST_TURN_NOTICE;
     }
     if (remaining <= STEP_BUDGET_WARNING_THRESHOLD) {
-        const countdown = `You have only ${remaining} steps left before you will be stopped. Start wrapping up and prepare to produce your final output.`;
+        const countdown = `You have only ${remaining} steps left before you will be stopped. Save your intermediate results to a file now and prepare your final output. Do not squeeze the remaining work into one huge step: an honest partial result that names what is missing is better.`;
         return canExtend ? `${countdown} ${EXTEND_HINT}` : countdown;
     }
     return null;

@@ -16,6 +16,12 @@ import { HandlerFile } from "../HandlerFile.js";
 import { limitModelConcurrency } from "../models/InferenceConcurrencyLimiter.js";
 import { ModelFactory } from "../models/ModelFactory.js";
 import { fetchModelMetaData } from "../models/ModelMetadataClient.js";
+import {
+    type AbortedModelCall,
+    ModelCallTimeoutError,
+    StreamInterruptedError,
+    streamModelCalls,
+} from "../models/StreamedModelCall.js";
 import { buildPrompt, buildPromptParts, type PromptParts } from "../PromptBuilder.js";
 import { combineToolEntries, loadPreloadedSkills } from "../SkillFile.js";
 import { buildContainerToolRunContext } from "../tools/ContainerToolRunContext.js";
@@ -194,6 +200,70 @@ function excerpt(text: string): string {
     return `${trimmed.slice(0, INFERENCE_ERROR_EXCERPT_CHARS)}…`;
 }
 
+/** Max chars of an aborted call's output to persist on `inference_events.partial_output`. */
+const PARTIAL_OUTPUT_CHARS = 200_000;
+
+/** Chars from the end of an aborted call's output that go into the log line. */
+const PARTIAL_OUTPUT_LOG_CHARS = 500;
+
+/**
+ * Keep the end of a text: where an aborted model call was when it was cut
+ * off tells more than how it began.
+ *
+ * @param text The text.
+ * @param maxChars Longest result, without the marker.
+ * @returns The text or its end behind a `…`.
+ */
+function keepEnd(text: string, maxChars: number): string {
+    return text.length <= maxChars ? text : `…${text.slice(-maxChars)}`;
+}
+
+/**
+ * Log an aborted model call and record it in `inference_events` with the
+ * output it had produced. Nothing else keeps it: a step is only persisted
+ * once its answer is complete.
+ *
+ * @param ctx The run's context.
+ * @param model The resolved model.
+ * @param call The aborted attempt.
+ */
+async function recordAbortedModelCall(
+    ctx: AgentRunnerContext,
+    model: { readonly provider: string; readonly modelId: string },
+    call: AbortedModelCall,
+): Promise<void> {
+    const seconds = Math.round(call.durationMs / 1000);
+    const next = call.willRetry ? "trying again within the step" : "giving up";
+    const capture = call.captureId === null ? "" : `, capture ${call.captureId}`;
+    const tail =
+        call.partialOutput.length === 0
+            ? "no output had arrived"
+            : `${call.partialOutput.length} chars had arrived, ending in: ${keepEnd(call.partialOutput, PARTIAL_OUTPUT_LOG_CHARS)}`;
+    ctx.log.warn(
+        {
+            provider: model.provider,
+            model: model.modelId,
+            kind: call.kind,
+            attempt: call.attempt,
+            willRetry: call.willRetry,
+            durationMs: call.durationMs,
+            captureId: call.captureId,
+        },
+        `agentrun ${ctx.row.id}: model call to ${model.provider}/${model.modelId} aborted after ${seconds} s (attempt ${call.attempt}${capture}): ${call.message} — ${next}; ${tail}`,
+    );
+    const isFatal = !call.willRetry && call.kind !== "interrupted";
+    await ctx.recordInferenceEvent({
+        provider: model.provider,
+        model: model.modelId,
+        agentRunId: ctx.row.id,
+        outcome: isFatal ? "fatal" : "retryable",
+        statusCode: null,
+        errorExcerpt: excerpt(call.message),
+        durationMs: call.durationMs,
+        partialOutput: keepEnd(call.partialOutput, PARTIAL_OUTPUT_CHARS),
+    });
+}
+
 /**
  * Narrow read-only view of {@link EventBus}. The runner only needs
  * `getById` for the `isChat` gating in {@link PromptBuilder}.
@@ -272,16 +342,13 @@ export interface AgentRunnerContext {
      */
     readonly onStepFinished: () => void;
     /**
-     * Fires when a model request has to wait for a free
-     * `inference.concurrency` slot. The Scheduler stops the per-step
-     * timer, so queue time never counts against the step budget.
+     * Stop the per-step timer: a model call runs (it has its own limits)
+     * or waits for a free `inference.concurrency` slot. Holds nest; each
+     * needs one {@link releaseStepTimer}.
      */
-    readonly onInferenceWaitStart: () => void;
-    /**
-     * Fires when the waiting request got its slot (or gave up waiting).
-     * The Scheduler re-arms a fresh full step budget.
-     */
-    readonly onInferenceWaitEnd: () => void;
+    readonly holdStepTimer: () => void;
+    /** End one hold. The last one re-arms a fresh full step budget. */
+    readonly releaseStepTimer: () => void;
     /**
      * Stamp resolved model id (and optionally the system prompt) onto
      * the agentrun row right after `ModelFactory.build`. The Scheduler
@@ -334,6 +401,8 @@ export interface AgentRunnerContext {
  *   error (`APICallError.isRetryable === true`). Carries the
  *   computed `delayMs` plus the per-handler `maxRetries` override
  *   so the Scheduler can decide postpone-vs-fail.
+ * - {@link ModelCallTimeoutError} — the model went silent or never came
+ *   to an end, on the retry within the step as well.
  * - {@link AgentRunTimeoutError} — `ctx.signal` was aborted with a
  *   per-step timeout reason; the SDK's abort path translates to this
  *   typed exception so the Scheduler can settle with a clear message.
@@ -370,13 +439,21 @@ export class AgentRunner {
             modelId,
             alias: modelAlias,
         } = ModelFactory.build(handler.header.model);
-        const model = limitModelConcurrency(providerModel, {
+        // The limiter is the outer layer: a call's time limits start only
+        // once it has its slot.
+        const streamedModel = streamModelCalls(providerModel, {
+            label: modelLabel,
+            onCallStart: ctx.holdStepTimer,
+            onCallEnd: ctx.releaseStepTimer,
+            onAborted: (call) => recordAbortedModelCall(ctx, { provider, modelId }, call),
+        });
+        const model = limitModelConcurrency(streamedModel, {
             provider,
             modelId,
             priority: ctx.row.priority,
             log: ctx.log,
-            onWaitStart: ctx.onInferenceWaitStart,
-            onWaitEnd: ctx.onInferenceWaitEnd,
+            onWaitStart: ctx.holdStepTimer,
+            onWaitEnd: ctx.releaseStepTimer,
         });
         if (modelAlias !== undefined) {
             ctx.log.debug(
@@ -696,15 +773,22 @@ export class AgentRunner {
                     },
                     "agent generate returned a retryable inference error",
                 );
-                await ctx.recordInferenceEvent({
-                    provider,
-                    model: modelId,
-                    agentRunId: ctx.row.id,
-                    outcome: "retryable",
-                    statusCode: typeof err.statusCode === "number" ? err.statusCode : null,
-                    errorExcerpt: excerpt(errorText),
-                });
+                // An interrupted stream was recorded attempt by attempt.
+                if (!(err instanceof StreamInterruptedError)) {
+                    await ctx.recordInferenceEvent({
+                        provider,
+                        model: modelId,
+                        agentRunId: ctx.row.id,
+                        outcome: "retryable",
+                        statusCode: typeof err.statusCode === "number" ? err.statusCode : null,
+                        errorExcerpt: excerpt(errorText),
+                    });
+                }
                 throw new RetryableModelException(delayMs, errorText, handler.header.maxRetries);
+            }
+            if (err instanceof ModelCallTimeoutError) {
+                // Recorded attempt by attempt, too.
+                throw err;
             }
             await ctx.recordInferenceEvent({
                 provider,

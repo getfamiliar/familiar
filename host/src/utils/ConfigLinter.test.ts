@@ -467,6 +467,39 @@ ${extra}
     });
 });
 
+describe("ConfigLinter — model call limits", () => {
+    /** Lint a valid config with the given extra `inference` lines. */
+    const lintLimits = (lines: string) =>
+        lintConfigFile(
+            write(`
+core:
+  postgresPassword: secret
+  defaultChatChannel: cli
+inference:
+  defaultProvider: openai
+  defaultModel: gpt-5
+${lines}
+`),
+        );
+
+    it("accepts sensible limits", () => {
+        const result = lintLimits(
+            "  firstTokenTimeout: 240\n  streamIdleTimeout: 60\n  requestTimeout: 1800",
+        );
+        assert.deepEqual(result.warnings, []);
+    });
+
+    it("warns about silence limits node's fetch would undercut, and about non-integers", () => {
+        const result = lintLimits(
+            '  firstTokenTimeout: 600\n  streamIdleTimeout: 60\n  requestTimeout: "long"',
+        );
+        assert.equal(result.ok, true);
+        assert.equal(result.warnings.length, 2);
+        assert.match(result.warnings.join("\n"), /firstTokenTimeout should stay below 300/);
+        assert.match(result.warnings.join("\n"), /requestTimeout should be a positive integer/);
+    });
+});
+
 describe("ConfigLinter — core.plugins", () => {
     /** Minimal config with the given `core.plugins` YAML fragment. */
     const withPlugins = (fragment: string): string =>

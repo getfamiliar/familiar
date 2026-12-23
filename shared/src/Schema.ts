@@ -543,6 +543,14 @@ CREATE TABLE IF NOT EXISTS inference_events (
   occurred_at   timestamptz NOT NULL DEFAULT now()
 );
 
+-- Set only for a model call the agent container cut off or that broke off
+-- mid-stream: how long it ran, and what had arrived by then (reasoning,
+-- text, tool arguments; possibly empty).
+ALTER TABLE inference_events ADD COLUMN IF NOT EXISTS duration_ms int;
+ALTER TABLE inference_events ADD COLUMN IF NOT EXISTS partial_output text;
+
+CREATE INDEX IF NOT EXISTS inference_events_agent_run_idx
+  ON inference_events (agent_run_id);
 CREATE INDEX IF NOT EXISTS inference_events_model_time_idx
   ON inference_events (model, occurred_at DESC);
 CREATE INDEX IF NOT EXISTS inference_events_occurred_at_idx
