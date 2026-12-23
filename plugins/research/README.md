@@ -5,11 +5,11 @@ Web research for your familiar without handing your data to the web. The agent a
 ## How it works
 
 1. **`research_query({query})`** (every handler, level `default`). The query is the only data that leaves the house, so it is checked first (see "Query check"). A refused query returns `QueryRejected` with the reasons; nothing is sent.
-2. The plugin emits the exact, unprivileged event `research:run` with the query and the budget, and parks the calling run (no slot, no step timer).
-3. The handler `research/run.md` runs with `isolated: true`: exactly the tools `research_search`, `research_fetch` and a `fs_read` restricted to its own `/scratch/<event-id>/`, no `tool_call`, no `PROMPT.md` / `SOUL.md`, no plugin prompt content. Its template `prompts/research.md` adds only the current date, time and time zone (`{CURRENT_TIME}`, after the cache marker).
+2. The plugin emits the exact, unprivileged event `system:research:run` with the query and the budget, and parks the calling run (no slot, no step timer).
+3. The handler `system/research/run.md` runs with `isolated: true`: exactly the tools `research_search`, `research_fetch` and a `fs_read` restricted to its own `/scratch/<event-id>/`, no `tool_call`, no `PROMPT.md` / `SOUL.md`, no plugin prompt content. Its last line gives the current date, time and time zone (`{CURRENT_TIME}`).
 4. Its final text is the report. The plugin sanitizes it (see "Report check") and wakes the caller, which gets `{report, sources, warnings, pageViews, searches, engines}`.
 
-The researcher's tools carry the tool namespace `research`, so no other handler sees them, and they refuse every call that doesn't come from a running research request whose handler file is still `isolated: true` (`NotAResearchRun`).
+The researcher's tools carry the tool namespace `system:research`, so no other handler sees them, and they refuse every call that doesn't come from a running research request whose handler file is still `isolated: true` (`NotAResearchRun`).
 
 ## Query check
 
@@ -54,4 +54,4 @@ Requests and every outbound access (search query or URL, engine, outcome, bytes)
 - The query itself is the channel: whatever the agent puts into an allowed query reaches the search provider. The check stops structured data, not a sentence that paraphrases something private.
 - Search providers and the fetched sites see the queries and URLs.
 - Restarting the plugin (daemon restart or a config reload of `research.*`) fails research that is still running; the agent can ask again.
-- Whoever can edit `research/run.md` decides what the researcher does; the tools refuse to work if it stops being `isolated: true`.
+- Whoever can edit `system/research/run.md` decides what the researcher does; the tools refuse to work if it stops being `isolated: true`.

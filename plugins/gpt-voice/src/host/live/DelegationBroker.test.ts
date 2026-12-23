@@ -29,7 +29,7 @@ describe("buildBackgroundPrompt", () => {
             newTurns: [{ speaker: "user", text: "Was steht morgen an?", startMs: 0 }],
         });
         assert.doesNotMatch(prompt, /Voice call/);
-        assert.doesNotMatch(prompt, /NOT your task/);
+        assert.doesNotMatch(prompt, /# Earlier conversation/);
         assert.match(prompt, /User: Was steht morgen an\?$/);
     });
 
@@ -40,7 +40,7 @@ describe("buildBackgroundPrompt", () => {
         });
         assert.match(
             prompt,
-            /User: Und morgen\?\n\nThe following was spoken before, but is NOT your task\. .*\n\nUser: Wie wird das Wetter\?$/,
+            /User: Und morgen\?\n\n# Earlier conversation \(already handled, context only\)\n\nUser: Wie wird das Wetter\?$/,
         );
     });
 

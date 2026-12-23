@@ -10,6 +10,7 @@ import type {
 } from "@getfamiliar/shared";
 import { type BrowserSettings, readBrowserSettings } from "../BrowserConfig.js";
 import { currentTimeNote, userTimezone } from "../CurrentTime.js";
+import { BrowserPrompts } from "../Prompts.js";
 import { modelPicker } from "../pilot/Pick.js";
 import { bindParameters, InvalidParametersError, MissingParametersError } from "../pilot/Pilot.js";
 import { Screencaster } from "../record/Screencaster.js";
@@ -103,8 +104,11 @@ export class BrowserRunService {
     private readonly live = new Map<string, LiveRun>();
     private readonly listeners = new Set<(update: RunUpdate) => void>();
     private stopped = false;
+    private readonly prompts: BrowserPrompts;
 
-    constructor(private readonly deps: BrowserRunServiceDeps) {}
+    constructor(private readonly deps: BrowserRunServiceDeps) {
+        this.prompts = new BrowserPrompts(deps.ctx.workspaceDir, deps.ctx.logger);
+    }
 
     /**
      * Prepare: schema, and fail runs a previous daemon left unfinished
@@ -348,6 +352,7 @@ export class BrowserRunService {
                     automation,
                     run.prompt,
                     currentTimeNote(userTimezone(this.deps.ctx.config)),
+                    this.prompts,
                 );
                 if (automation.parameters.length > 0) {
                     appendLog({ type: "parameters", model: models.pilot.label, values: params });
@@ -412,8 +417,10 @@ export class BrowserRunService {
                     secrets,
                     totp,
                     allowedDomains: automation.domains,
-                    pick: modelPicker(models.executor, () =>
-                        currentTimeNote(userTimezone(this.deps.ctx.config)),
+                    pick: modelPicker(
+                        models.executor,
+                        () => currentTimeNote(userTimezone(this.deps.ctx.config)),
+                        this.prompts,
                     ),
                     hooks: {
                         ...this.deps.hooks(run, automation, controller.signal),

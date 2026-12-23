@@ -198,6 +198,19 @@ describe("WorkspaceUpdater.sync", () => {
         );
     });
 
+    it("removes folders a dropped template file leaves empty, and only those", async () => {
+        put(coreDir, "update/deep/a.md", "a\n");
+        put(coreDir, "mixed/b.md", "b\n");
+        await updater(true).sync("1.0.0");
+        put(workspaceDir, "mixed/own.md", "mine\n");
+        rmSync(path.join(coreDir, "update"), { recursive: true });
+        rmSync(path.join(coreDir, "mixed"), { recursive: true });
+        await updater(true).sync("1.1.0");
+        assert.equal(existsSync(path.join(workspaceDir, "update")), false);
+        assert.equal(live("mixed/b.md"), null);
+        assert.equal(live("mixed/own.md"), "mine\n");
+    });
+
     it("treats a template moving to the twin form as a move, not a deletion", async () => {
         put(coreDir, "chat/group.md", "v1\n");
         await updater(true).sync("1.0.0");

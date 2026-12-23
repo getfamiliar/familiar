@@ -4,7 +4,7 @@ import type { HostContext, HostLanguageModel } from "@getfamiliar/shared";
 import { isStepCount, jsonSchema, type ModelMessage, streamText, type ToolSet, tool } from "ai";
 import { readBrowserSettings } from "../BrowserConfig.js";
 import { currentTimeNote, userTimezone } from "../CurrentTime.js";
-import { renderPrompt } from "../Prompts.js";
+import { BrowserPrompts } from "../Prompts.js";
 import { modelPicker, type Picker } from "../pilot/Pick.js";
 import { accessGateLine } from "../run/Attention.js";
 import type { BrowserPool } from "../run/BrowserPool.js";
@@ -235,11 +235,13 @@ export class Recording {
     >();
     /** {@link contentSignature} of the loaded automation (edit mode). */
     private readonly baseSignature: string | undefined;
+    private readonly prompts: BrowserPrompts;
 
     constructor(
         private readonly deps: RecordingDeps,
         readonly start: RecordingStart,
     ) {
+        this.prompts = new BrowserPrompts(deps.ctx.workspaceDir, deps.ctx.logger);
         const base = start.base;
         if (base === undefined) {
             return;
@@ -456,8 +458,10 @@ export class Recording {
             const inference = this.deps.ctx.inference;
             this.recorder = await inference.languageModel(settings.models.recorder);
             const executor = await inference.languageModel(settings.models.executor);
-            this.picker = modelPicker(executor, () =>
-                currentTimeNote(userTimezone(this.deps.ctx.config)),
+            this.picker = modelPicker(
+                executor,
+                () => currentTimeNote(userTimezone(this.deps.ctx.config)),
+                this.prompts,
             );
             const vision = settings.models.vision
                 ? await inference.languageModel(settings.models.vision)
@@ -2746,7 +2750,7 @@ export class Recording {
                 );
             }
         }
-        return renderPrompt("recorder", {
+        return this.prompts.render("recorder", {
             AUTOMATION_ID: this.start.automationId,
             START_URL: this.start.startUrl,
             LANGUAGE: languageReference(),
@@ -2795,7 +2799,7 @@ export class Recording {
         }
         if (this.isImporting) {
             const gate = accessGateLine(base);
-            return `\n${renderPrompt("recorder-importing", {
+            return `\n${this.prompts.render("recorder-importing", {
                 AUTOMATION_ID: base.id,
                 GATE_NOTE:
                     gate === undefined
@@ -2803,7 +2807,7 @@ export class Recording {
                         : `The script relies on access unlocked by hand (gate: true in line ${gate}). If the user has not logged in by hand yet, ask them to click “Take control of the browser”, log in or solve the captcha and stop direct control. Then test with run_script start=as-is.`,
             })}\n`;
         }
-        return `\n${renderPrompt("recorder-editing", {
+        return `\n${this.prompts.render("recorder-editing", {
             AUTOMATION_ID: base.id,
             VERSION: String(base.version),
             DESCRIPTION: base.description,

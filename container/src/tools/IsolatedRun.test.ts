@@ -86,11 +86,11 @@ describe("isolated handlers — toolset", () => {
             parent: {
                 id: "1",
                 eventId: "42",
-                topic: "research:run",
+                topic: "system:research:run",
                 privileged: false,
                 originTopic: null,
             } as unknown as AgentRunRow,
-            handlerPath: "research/run.md",
+            handlerPath: "system/research/run.md",
             pluginTools: {
                 research_search: stubTool("research_search"),
                 memory_search: stubTool("memory_search"),

@@ -181,9 +181,17 @@ The full guide to designing and implementing agent tools (naming, groups, levels
 
 ## Workspace template and handlers
 
-Files under `workspace-template/` are seeded into `workspace/` when missing. Later changes to them reach existing workspaces through the workspace updater: files the user never edited are updated automatically, customized ones are merged by an `update:merge-file` agent run per file, and nothing is overwritten without a commit in the workspace git history. Changes a file diff can't express (a renamed placeholder or tool, a moved file, a convention that affects files the user created) need an **update note** in `workspace-updates/` — see [workspace-updates.md](../workspace-updates.md) for how to write one. Ship a default handler for each topic the plugin emits. Handler paths follow the topic: `chat:telegram` → `workspace-template/chat/telegram.md`. Every path segment must be a valid topic word (`[\w-]+`). See CLAUDE.md, sections "Handler resolution" and "Prompt template", plus [prompting.md](../prompting.md), for frontmatter (`model`, `tools`, `skills`, `cron`, …).
+Files under `workspace-template/` are seeded into `workspace/` when missing. Later changes to them reach existing workspaces through the workspace updater: files the user never edited are updated automatically, customized ones are merged by a `system:update:merge-file` agent run per file, and nothing is overwritten without a commit in the workspace git history. Changes a file diff can't express (a renamed placeholder or tool, a moved file, a convention that affects files the user created) need an **update note** in `workspace-updates/` — see [workspace-updates.md](../workspace-updates.md) for how to write one. Ship a default handler for each topic the plugin emits. Handler paths follow the topic: `chat:telegram` → `workspace-template/chat/telegram.md`. Every path segment must be a valid topic word (`[\w-]+`). See CLAUDE.md, sections "Handler resolution" and "Prompt template", plus [prompting.md](../prompting.md), for frontmatter (`model`, `tools`, `skills`, `cron`, …).
 
 Shared how-to knowledge goes into `workspace-template/skills/<name>/SKILL.md` instead of being duplicated across handlers.
+
+### Where prompts go
+
+**Don't hard-code prompts**, neither as strings in TypeScript nor as files hidden in the plugin package. The user must be able to read and change what a model is told, so every prompt is a markdown file in `workspace-template/`. Exempt are tool descriptions, schemas and one-line notes that belong to the code's control flow.
+
+- **Prompts the user is likely to adapt** (how to answer in a chat, how to triage mail) go into the topic's folder: `chat/telegram.md`.
+- **Prompts that rarely need a change** (a plugin's internal helpers) go into `system/<plugin-id>/`, so they don't clutter the workspace. As a handler, `workspace-template/system/research/run.md` has the topic `system:research:run`. Tools restricted to it use the namespace `system:research`.
+- **Prompts for model calls the plugin makes itself** (`ctx.inference.languageModel`) go there too. Read them from `ctx.workspaceDir` on every use, so edits apply without a restart, and fill `{NAME}` placeholders with `parseTemplate` / `renderTemplate` from `@getfamiliar/shared`. The user may break a placeholder: log a warning, don't fail. Add a test that the shipped file uses exactly the placeholders the code provides. Example: `plugins/browser/src/host/Prompts.ts` with `system/browser/`.
 
 ## Providing the web UI
 

@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
@@ -41,6 +42,8 @@ interface ScriptInternals {
 function recording(): { recording: Recording; inner: ScriptInternals } {
     const deps = {
         ctx: {
+            // The shipped prompts stand in for the workspace's.
+            workspaceDir: path.join(import.meta.dirname, "..", "..", "..", "workspace-template"),
             logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
             config: {
                 getNumber: (_key: string, fallback: number) => fallback,

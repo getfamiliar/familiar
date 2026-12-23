@@ -144,7 +144,7 @@ export interface HandlerFileHeader {
     readonly serial?: boolean | string;
     /**
      * Quarantine mode for handlers that read untrusted content (the
-     * research plugin's `research/run.md`). `true` gives the run exactly
+     * research plugin's `system/research/run.md`). `true` gives the run exactly
      * the tools its `tools:` names — no `tool_list` / `tool_call` /
      * `tool_describe`, no heuristic preload, of the container built-ins
      * only `fs_read` and that confined to the run's own

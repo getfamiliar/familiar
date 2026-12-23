@@ -1,6 +1,6 @@
 ---
 isolated: true
-systemPrompt: prompts/research.md
+systemPrompt: none
 tools: research_search, research_fetch, fs_read
 model: smart
 maxRetries: 3
@@ -29,3 +29,6 @@ Answer in the language of the question, in markdown:
 - **Uncertainties**: contradictions between sources, outdated information, what you could not verify.
 
 No images, no HTML, no tables wider than needed. Keep it under 1,500 words. Your final message is the report — nothing before or after it.
+
+{CACHE_MARKER}
+Now: {CURRENT_TIME}. Use it to judge how current a source is and to resolve relative dates ("last year", "next week") in the question and on pages.

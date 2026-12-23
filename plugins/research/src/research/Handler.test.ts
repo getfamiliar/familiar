@@ -5,30 +5,26 @@ import { describe, it } from "node:test";
 import { parseTemplate, renderTemplate } from "@getfamiliar/shared";
 import { isIsolatedHandler } from "./RunGuard.js";
 
-const TEMPLATE_DIR = path.join(import.meta.dirname, "..", "..", "workspace-template");
-const HANDLER = readFileSync(path.join(TEMPLATE_DIR, "research", "run.md"), "utf8");
-const PROMPT_TEMPLATE = "prompts/research.md";
+const HANDLER_PATH = "system/research/run.md";
+const HANDLER = readFileSync(
+    path.join(import.meta.dirname, "..", "..", "workspace-template", HANDLER_PATH),
+    "utf8",
+);
 
-describe("research/run.md", () => {
-    it("is isolated and renders its own template", () => {
+describe(HANDLER_PATH, () => {
+    it("is isolated and renders only its own body", () => {
         assert.ok(isIsolatedHandler(HANDLER));
-        assert.match(HANDLER, new RegExp(`^systemPrompt: ${PROMPT_TEMPLATE}$`, "m"));
+        assert.match(HANDLER, /^systemPrompt: none$/m);
     });
 
     it("tells the researcher the current time, after the cache marker", () => {
         const body = HANDLER.replace(/^---\n[\s\S]*?\n---\n/, "");
-        const parsed = parseTemplate(
-            readFileSync(path.join(TEMPLATE_DIR, PROMPT_TEMPLATE), "utf8"),
-            {
-                templateName: PROMPT_TEMPLATE,
-                readInclude: () => null,
-                templateSources: { HANDLER_CONTENT: body },
-            },
-        );
+        const parsed = parseTemplate(body, {
+            templateName: HANDLER_PATH,
+            readInclude: () => null,
+            templateSources: {},
+        });
         assert.deepEqual(parsed.warnings, []);
-        const time = parsed.uses.find((use) => use.name === "CURRENT_TIME");
-        assert.ok(time, "uses {CURRENT_TIME}");
-        assert.equal(time.isBeforeMarker, false);
         const rendered = renderTemplate(
             parsed,
             new Map([["CURRENT_TIME", "Tuesday, 2026-12-15T18:30:00 in timezone Europe/Berlin"]]),

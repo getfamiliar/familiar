@@ -1,10 +1,19 @@
 import { strict as assert } from "node:assert";
+import path from "node:path";
 import { describe, it } from "node:test";
 import type { HostLanguageModel } from "@getfamiliar/shared";
+import { MockLogger } from "@getfamiliar/shared/testing";
 import { MockLanguageModelV4 } from "ai/test";
+import { BrowserPrompts } from "../Prompts.js";
 import type { Automation, AutomationParameter } from "../store/Automation.js";
 import { normalizeParameterValue } from "../store/Automation.js";
 import { bindParameters, InvalidParametersError } from "./Pilot.js";
+
+/** The prompts as shipped. */
+const PROMPTS = new BrowserPrompts(
+    path.join(import.meta.dirname, "..", "..", "..", "workspace-template"),
+    new MockLogger(),
+);
 
 /** A pilot that answers with the given JSON and records the prompt it got. */
 function pilot(answer: Record<string, unknown>, seen: string[]): HostLanguageModel {
@@ -56,6 +65,7 @@ describe("bindParameters", () => {
             automation([MODE, COUNT]),
             "die neueste",
             "",
+            PROMPTS,
         );
         assert.deepEqual(values, { mode: "newest", count: "1" });
         assert.match(seen[0] ?? "", /\\"enum\\":\[\\"unread\\",\\"newest\\",null\]/);
@@ -69,6 +79,7 @@ describe("bindParameters", () => {
                 automation([MODE, COUNT]),
                 "x",
                 "",
+                PROMPTS,
             ),
             InvalidParametersError,
         );

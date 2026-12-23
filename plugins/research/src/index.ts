@@ -15,7 +15,7 @@ let store: ResearchStore | undefined;
  * Web research plugin.
  *
  * `research_query` runs a question through a quarantined research run
- * (`research/run.md`, `isolated: true`): the researcher sees only the
+ * (`system/research/run.md`, `isolated: true`): the researcher sees only the
  * DLP-checked query, searches (Tavily, Firecrawl or DuckDuckGo) and reads
  * pages (SSRF-safe, hidden content removed) within a page-view budget, and
  * its report is sanitized before it goes back. The researcher's tools live

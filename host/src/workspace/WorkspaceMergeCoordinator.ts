@@ -14,10 +14,10 @@ import type { WorkspaceGit } from "./WorkspaceGit.js";
 import type { PendingFile, SyncReport, WorkspaceUpdater } from "./WorkspaceUpdater.js";
 
 /** Topic of the agent run that merges one workspace file with its new template. */
-export const WORKSPACE_MERGE_FILE_TOPIC = "update:merge-file";
+export const WORKSPACE_MERGE_FILE_TOPIC = "system:update:merge-file";
 
 /** Topic of the agent run that applies one update note. */
-export const WORKSPACE_APPLY_NOTE_TOPIC = "update:apply-note";
+export const WORKSPACE_APPLY_NOTE_TOPIC = "system:update:apply-note";
 
 /** Lifetime of the banners about a workspace update. */
 const BANNER_LIFETIME_MS = 14 * 24 * 60 * 60 * 1000;
@@ -59,7 +59,7 @@ export interface WorkspaceMergeCoordinatorDeps {
  * Settles what the daemon-start sync left open, one agent run per item:
  * update notes first (they may move or rename files), then every pending
  * file. Each item is its own exact, privileged event
- * (`update:apply-note` / `update:merge-file`) with a full tool budget; the
+ * (`system:update:apply-note` / `system:update:merge-file`) with a full tool budget; the
  * coordinator waits for it, so the runs go one after another, then writes
  * the report to `files/updates/<date>.md` and the banners itself — no model
  * orchestrates, so there is no limit on the number of items.

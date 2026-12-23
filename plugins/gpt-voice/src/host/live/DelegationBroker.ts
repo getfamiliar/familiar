@@ -205,8 +205,8 @@ export class DelegationBroker {
 /**
  * Build the prompt of a `voice:background` event: the conversation
  * since the previous delegation (the task), then the conversation before
- * it, marked as context only. Data only — the instructions are the
- * handler's; call id and transport are in the event payload.
+ * it, marked as context only. Data only — what to do with the two parts
+ * is told by the handler `voice/background.md`; call id and transport are in the event payload.
  *
  * @param handover New and earlier turns, each oldest first.
  * @returns The prompt.
@@ -214,12 +214,10 @@ export class DelegationBroker {
 export function buildBackgroundPrompt(handover: TranscriptHandover): string {
     const conversation =
         handover.newTurns.length === 0 ? "(nothing new said)" : formatTranscript(handover.newTurns);
-    const sections = [
-        `Your delegated task is connected to the following conversation, latest last:\n\n${conversation}`,
-    ];
+    const sections = [`# Conversation since the previous delegation\n\n${conversation}`];
     if (handover.earlierTurns.length > 0) {
         sections.push(
-            `The following was spoken before, but is NOT your task. It was processed in other delegations. Use it only for additional context:\n\n${formatTranscript(handover.earlierTurns)}`,
+            `# Earlier conversation (already handled, context only)\n\n${formatTranscript(handover.earlierTurns)}`,
         );
     }
     return sections.join("\n\n");

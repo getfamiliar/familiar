@@ -159,6 +159,10 @@ Configured once for all automations in `config.yml` under `browser.models` (mode
 
 Stagehand reads the page's accessibility tree, so text models work; it needs structured output. Only one kind of call carries an image: `extract` with `screenshot: true` (the recorder uses it when a normal read comes back empty or wrong because the content exists only as an image — a chart, a scanned document, a canvas). Such a call gets a screenshot of the visible part of the page and goes to the vision model; without `browser.models.vision` the recorder refuses it. All calls go through the bastion's model proxy.
 
+## Prompts
+
+The prompts for recording, parameter binding and `pick` are workspace files in `system/browser/`. Edits apply from the next model call on.
+
 ## Raspberry Pi
 
 A Pi 5 starts a browser in ~0.8 s and handles runs fine; keep `browser.maxConcurrent` at 1–2 (~0.3–0.6 GiB per browser). Raspberry Pi OS boots without the memory cgroup, so `browser.memoryLimitMb` is only enforced after adding `cgroup_enable=memory` to `/boot/firmware/cmdline.txt`.

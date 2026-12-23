@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    rmdirSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { twinHandlerPath } from "@getfamiliar/shared";
 import { createTwoFilesPatch } from "diff";
@@ -343,7 +351,7 @@ export class WorkspaceUpdater {
         let action: ResolveResult["action"] = "unchanged";
         if (resolution === "use_template") {
             if (template === null) {
-                rmSync(path.join(this.options.workspaceDir, targetPath), { force: true });
+                this.removeWorkspaceFile(targetPath);
                 action = "removed";
             } else {
                 this.writeWorkspaceFile(targetPath, template.content);
@@ -398,7 +406,7 @@ export class WorkspaceUpdater {
      * Stable fingerprint of open items: identical when the same
      * decisions are open against the same file versions. The merge
      * coordinator uses it per item in the idempotency key of the
-     * `update:merge-file` events, so a restart doesn't run the agent again
+     * `system:update:merge-file` events, so a restart doesn't run the agent again
      * for a question it already raised.
      *
      * @param report Sync result.
@@ -553,7 +561,7 @@ export class WorkspaceUpdater {
         }
         if (kind === "removed") {
             const source = store.get(relativePath)?.source ?? "unknown";
-            rmSync(path.join(this.options.workspaceDir, livePath), { force: true });
+            this.removeWorkspaceFile(livePath);
             store.remove(relativePath);
             return { path: livePath, source, kind };
         }
@@ -625,6 +633,25 @@ export class WorkspaceUpdater {
         const file = path.join(this.options.workspaceDir, relativePath);
         mkdirSync(path.dirname(file), { recursive: true });
         writeFileSync(file, content);
+    }
+
+    /**
+     * Remove a workspace file and the folders it leaves empty, so a template
+     * that moves its files doesn't leave their old folders behind.
+     *
+     * @param relativePath Workspace-relative path.
+     */
+    private removeWorkspaceFile(relativePath: string): void {
+        rmSync(path.join(this.options.workspaceDir, relativePath), { force: true });
+        let folder = path.posix.dirname(relativePath);
+        while (folder !== ".") {
+            const absolute = path.join(this.options.workspaceDir, folder);
+            if (!existsSync(absolute) || readdirSync(absolute).length > 0) {
+                return;
+            }
+            rmdirSync(absolute);
+            folder = path.posix.dirname(folder);
+        }
     }
 }
 

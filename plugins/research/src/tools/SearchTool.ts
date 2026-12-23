@@ -36,7 +36,7 @@ export function buildSearchTool(
 ): PluginTool<SearchArgs, object> {
     return {
         name: "search",
-        namespaces: ["research"],
+        namespaces: ["system:research"],
         description:
             "Search the web. Returns `{engine, searchesLeft, results: [{title, url, snippet}]}`; snippets are short " +
             "and may be outdated — read the pages that matter with research_fetch. Each call uses one search from " +

@@ -212,6 +212,6 @@ function judgePrompt(
         `Budget: ${budget.stepsTaken} steps taken, current limit ${budget.current}, start budget ${budget.initial}, ceiling ${budget.ceiling}.`,
         `Earlier extension requests:\n${earlier}`,
         `Repeated-call notice of the latest step: ${budget.lastRepeatedCallNotice ?? "none"}`,
-        `The run's whole transcript (every step with its reasoning, text and tool calls) is in \`${transcriptPath}\`. Read it completely with fs_read (follow the offsets until the end) before you decide.`,
+        `Transcript of the run: \`${transcriptPath}\``,
     ].join("\n\n");
 }

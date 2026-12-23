@@ -37,7 +37,7 @@ function hashQuery(query: string): string {
 
 /**
  * The prompt of the research event: the question plus the budget. The
- * policy (how to research, report format) lives in `research/run.md`.
+ * policy (how to research, report format) lives in `system/research/run.md`.
  *
  * @param query The checked query.
  * @param settings Budgets.
@@ -52,8 +52,7 @@ export function buildResearchPrompt(
         "",
         query,
         "",
-        `Budget for this run: ${settings.maxPageViews} page views (research_fetch) and ${settings.maxSearches} searches (research_search). ` +
-            "Every call uses one unit, failed ones too. When the budget is used up, write the report with what you have.",
+        `Budget for this run: ${settings.maxPageViews} page views (research_fetch) and ${settings.maxSearches} searches (research_search).`,
     ].join("\n");
 }
 

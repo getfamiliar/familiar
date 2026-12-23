@@ -77,7 +77,7 @@ export function buildFetchTool(
 ): PluginTool<FetchArgs, string> {
     return {
         name: "fetch",
-        namespaces: ["research"],
+        namespaces: ["system:research"],
         description:
             "Read one web page (HTML, plain text, markdown or JSON) as clean markdown. The answer starts with YAML " +
             "frontmatter (url, finalUrl, title, chars, pageViewsLeft); hidden page content, scripts and images are " +

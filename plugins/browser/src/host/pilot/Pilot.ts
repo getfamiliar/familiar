@@ -1,6 +1,6 @@
 import type { HostLanguageModel } from "@getfamiliar/shared";
 import { generateText, Output } from "ai";
-import { renderPrompt } from "../Prompts.js";
+import type { BrowserPrompts } from "../Prompts.js";
 import { type Automation, normalizeParameterValue } from "../store/Automation.js";
 
 /** The caller's prompt doesn't determine a required parameter. */
@@ -37,6 +37,7 @@ export class InvalidParametersError extends Error {
  * @param automation Automation.
  * @param prompt Caller's prompt.
  * @param currentTime The current-time line (`currentTimeNote`), for relative dates like "last month".
+ * @param prompts The plugin's prompts.
  * @returns Parameter name → value.
  * @throws {MissingParametersError} When the prompt leaves a parameter open.
  * @throws {InvalidParametersError} When a value does not fit its parameter's type.
@@ -46,6 +47,7 @@ export async function bindParameters(
     automation: Automation,
     prompt: string,
     currentTime: string,
+    prompts: BrowserPrompts,
 ): Promise<Record<string, string>> {
     if (automation.parameters.length === 0) {
         return {};
@@ -68,7 +70,7 @@ export async function bindParameters(
     };
     const result = await generateText({
         model: pilot.model,
-        system: renderPrompt("bind-parameters", {
+        system: prompts.render("bind-parameters", {
             CURRENT_TIME: currentTime,
             SCHEMA: JSON.stringify(schema),
         }),

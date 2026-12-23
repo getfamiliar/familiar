@@ -67,11 +67,11 @@ beforeEach(() => {
     writeHandler(true);
 });
 
-/** Write `research/run.md` with or without `isolated: true`. */
+/** Write `system/research/run.md` with or without `isolated: true`. */
 function writeHandler(isolated: boolean): void {
-    mkdirSync(path.join(workspace, "research"), { recursive: true });
+    mkdirSync(path.join(workspace, "system", "research"), { recursive: true });
     writeFileSync(
-        path.join(workspace, "research", "run.md"),
+        path.join(workspace, "system", "research", "run.md"),
         `---\n${isolated ? "isolated: true\n" : ""}systemPrompt: none\ntools: research_search\n---\nBody\n`,
     );
 }
@@ -184,7 +184,7 @@ describe("research_query", () => {
         const suspension = await tool.execute({ query: "Who founded Example Corp?" }, ctx);
         assert.ok(isToolSuspension(suspension));
         assert.equal(h.emitted.length, 1);
-        assert.equal(h.emitted[0]?.topic, "research:run");
+        assert.equal(h.emitted[0]?.topic, "system:research:run");
         assert.equal(h.emitted[0]?.privileged, false);
         assert.match(h.emitted[0]?.prompt ?? "", /Who founded Example Corp\?[\s\S]*6 page views/);
 
@@ -239,19 +239,22 @@ describe("research_search / research_fetch", () => {
             /NotAResearchRun|only works inside a research run/,
         );
         await assert.rejects(
-            search.execute({ query: "x" }, callCtx("research:run", "999")) as Promise<unknown>,
+            search.execute(
+                { query: "x" },
+                callCtx("system:research:run", "999"),
+            ) as Promise<unknown>,
             /no running research request/,
         );
     });
 
-    it("refuse when research/run.md is not isolated", async () => {
+    it("refuse when system/research/run.md is not isolated", async () => {
         const h = harness();
         seeded(h);
         writeHandler(false);
         await assert.rejects(
             (h.tools.get("fetch") as PluginTool).execute(
                 { url: "https://example.com/" },
-                callCtx("research:run", "500"),
+                callCtx("system:research:run", "500"),
             ) as Promise<unknown>,
             /does not declare isolated: true/,
         );
@@ -263,7 +266,7 @@ describe("research_search / research_fetch", () => {
         const search = h.tools.get("search") as PluginTool;
         const result = (await search.execute(
             { query: "topic" },
-            callCtx("research:run", "500"),
+            callCtx("system:research:run", "500"),
         )) as {
             engine: string;
             searchesLeft: number;
@@ -273,7 +276,10 @@ describe("research_search / research_fetch", () => {
         assert.equal(result.searchesLeft, 0);
         assert.equal(h.store.accesses[0]?.requestId, request.id);
         await assert.rejects(
-            search.execute({ query: "again" }, callCtx("research:run", "500")) as Promise<unknown>,
+            search.execute(
+                { query: "again" },
+                callCtx("system:research:run", "500"),
+            ) as Promise<unknown>,
             /No searches left/,
         );
     });
@@ -283,7 +289,7 @@ describe("research_search / research_fetch", () => {
         seeded(h);
         const text = (await (h.tools.get("fetch") as PluginTool).execute(
             { url: `http://test.example:${port}/short` },
-            callCtx("research:run", "500"),
+            callCtx("system:research:run", "500"),
         )) as string;
         assert.match(
             text,
@@ -298,7 +304,7 @@ describe("research_search / research_fetch", () => {
         seeded(h);
         const text = (await (h.tools.get("fetch") as PluginTool).execute(
             { url: `http://test.example:${port}/long` },
-            callCtx("research:run", "500"),
+            callCtx("system:research:run", "500"),
         )) as string;
         assert.match(text, /savedAt: "\/scratch\/500\/research-fetch-[0-9a-f]{12}\.md"/);
         assert.match(text, /truncated: true/);
@@ -312,7 +318,7 @@ describe("research_search / research_fetch", () => {
         await assert.rejects(
             (h.tools.get("fetch") as PluginTool).execute(
                 { url: "http://169.254.169.254/" },
-                callCtx("research:run", "500"),
+                callCtx("system:research:run", "500"),
             ) as Promise<unknown>,
             /private or internal[\s\S]*Page views left: 1/,
         );
@@ -323,8 +329,8 @@ describe("research_search / research_fetch", () => {
 describe("tool declarations", () => {
     it("restrict the researcher's tools to the research namespace", () => {
         const h = harness();
-        assert.deepEqual(h.tools.get("search")?.namespaces, ["research"]);
-        assert.deepEqual(h.tools.get("fetch")?.namespaces, ["research"]);
+        assert.deepEqual(h.tools.get("search")?.namespaces, ["system:research"]);
+        assert.deepEqual(h.tools.get("fetch")?.namespaces, ["system:research"]);
         assert.equal(h.tools.get("query")?.namespaces, undefined);
     });
 

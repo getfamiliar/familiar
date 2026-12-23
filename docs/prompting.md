@@ -80,7 +80,7 @@ Rules worth knowing:
 - **Workspace markdown is template, everything else is data.** Placeholders are expanded in `PROMPT.md`, in files it includes, and in the handler body (`{HANDLER_CONTENT}`), recursively up to three levels deep. So a handler can itself say `{skills/jira-issue/SKILL.md}` or `{TOOL_LIST}`. Values that come from code or plugins (tool lists, memories, mail payloads, …) are inserted literally and never scanned again — a mail containing `{SOUL.md}` cannot pull your files into the prompt.
 - **Mistakes don't break runs.** An unknown placeholder stays in the prompt verbatim, a missing include renders as empty, a cyclic or too-deep include keeps its token. Each case logs a `prompt template: …` warning on the agentrun, and `familiar prompt dry-run` lists them.
 - **No conditionals.** A template can't say "only if". Lists that are empty render as `(none)`. If one group of handlers needs a different frame, give them a different template (see `systemPrompt` below).
-- **Size caps.** Each included file and the handler body are cut at 8,000 characters, the whole system prompt at 32,000, each marked with `…[truncated, original N chars]`.
+- **Size caps.** Each included file and the handler body are cut at 12,000 characters, the whole system prompt at 32,000, each marked with `…[truncated, original N chars]`.
 
 ### The cache marker
 
@@ -99,7 +99,7 @@ Run `familiar prompt placeholders` for the authoritative list including placehol
 
 | Placeholder | Kind | Value |
 | --- | --- | --- |
-| `{CACHE_MARKER}` | static | Not a value: the split point between system prompt and user message (see above). Only the first one in `PROMPT.md` counts. |
+| `{CACHE_MARKER}` | static | Not a value: the split point between system prompt and user message (see above). Only the first one in the template counts: `PROMPT.md`, the file named by `systemPrompt`, or the handler itself with `systemPrompt: none`. |
 | `{HANDLER_CONTENT}` | static | The body of the resolved handler file. Placeholders inside it are expanded. |
 | `{PRELOADED_SKILLS}` | static | The full content of every skill listed in the handler's `skills` frontmatter (frontmatter stripped), each under its own `# Skill \`id\` (preloaded)` heading with a note that it is already loaded. Empty when the handler preloads nothing. Not cut at the per-file size limit. Placeholders inside are expanded. |
 | `{ASSISTANT_NAME}` | static | The assistant's name from `avatar.name` in `config.yml` (default `Familiar`). Also available in `voice/live.md`. |
@@ -188,8 +188,8 @@ All fields are optional. Unknown fields are ignored (so `description:` for your 
 | `outputChat` | boolean | `false` | Also post the run's final text answer into the chat. For models that answer in text instead of calling `send_chat`. Don't combine with a handler that calls `send_chat`, or you'll get every answer twice. |
 | `serial` | `true` \| name | `false` | Keep this handler's runs from overlapping. By default every event starts its run immediately, in parallel with whatever else is running. `true` = at most one run of this file at a time; a name like `chat` = at most one run of *all* handlers carrying that name. Waiting runs start in order (priority, then arrival). The shipped chat handlers use `serial: chat`, because the chat history is shared across channels and two quick messages must not be answered in parallel. A run's own subagents are exempt. |
 | `cron` | string | — | Run this handler on a schedule. Friendly syntax (`every monday at 8 am`, `every 5 minutes`, `weekly`) or a raw cron expression. Picked up live when you save the file; check with `familiar events list-crons`. |
-| `systemPrompt` | `default` \| `none` \| path | `default` | Which template to render: `default` = `PROMPT.md`; `none` = only the handler body, no template at all (no identity, no tool list, no runtime facts) — for narrowly defined tasks where framing would only distract; a path like `prompts/minimal.md` = your own template for this handler. |
-| `isolated` | boolean | `false` | Quarantine for handlers that read untrusted content (e.g. the research plugin's `research/run.md`). The run gets exactly the tools listed in `tools:` — no `tool_list` / `tool_call` / `tool_describe`, no automatically preloaded tools, of the built-ins only `fs_read`, and that only for the run's own `/scratch/<event-id>/` — and no plugin prompt content (appended sections, plugin placeholders). Requires an explicit `tools:` and a `systemPrompt` other than `default` (the default `PROMPT.md` contains `SOUL.md`, banners and other personal context); otherwise the handler fails to load. |
+| `systemPrompt` | `default` \| `none` \| path | `default` | Which template to render: `default` = `PROMPT.md`; `none` = the handler body is the whole prompt (no identity, no tool list, no runtime facts) — for narrowly defined tasks where framing would only distract. Placeholders work in it too: a handler that only needs the time ends with `{CACHE_MARKER}` and `Now: {CURRENT_TIME}` instead of getting its own template; a path like `prompts/minimal.md` = your own template for this handler. |
+| `isolated` | boolean | `false` | Quarantine for handlers that read untrusted content (e.g. the research plugin's `system/research/run.md`). The run gets exactly the tools listed in `tools:` — no `tool_list` / `tool_call` / `tool_describe`, no automatically preloaded tools, of the built-ins only `fs_read`, and that only for the run's own `/scratch/<event-id>/` — and no plugin prompt content (appended sections, plugin placeholders). Requires an explicit `tools:` and a `systemPrompt` other than `default` (the default `PROMPT.md` contains `SOUL.md`, banners and other personal context); otherwise the handler fails to load. |
 | `toolCallOffloadingLimit` | positive integer | `core.toolCallOffloadingLimit` (16,000) | Token size above which a tool result is written to a scratch file instead of being shown inline (the model gets the path and can read it in parts). Raise it for handlers that need large results inline, lower it for noisy ones. |
 
 ### Step budget
@@ -201,6 +201,16 @@ A run starts with `maxSteps` steps. When only a few are left, the model is told 
 You can have the assistant write and change handlers in the chat. The shipped skill `skills/handler-builder/SKILL.md` is its recipe: topic and file rules, frontmatter, self-contained handlers (behavior never comes from `wiki/`), splitting into subagents for other models, fresh context or parallel fan-out, and testing.
 
 A handler is tested by running it as a subagent (`start_subagent`), not by the chat model reading it and following it: only the handler's own run gets its frontmatter — model, tools, skills, step budget. To keep models from doing it anyway, `fs_read` adds a line under its header when a run reads another handler file: `<note: this is the handler for topic \`mail:digest\`. … which differs: model fast (this run: smart), maxSteps 30 (this run: 15). To execute or test it, call start_subagent …>`. A file counts as a handler when its path is topic-shaped, it isn't a `SKILL.md` or under `core.writablePaths`, and its frontmatter names at least one field from the table above. When the frontmatter would not load, the note shows the load error instead. Keep in mind that a test run started from your chat inherits the chat's privileges, while cron firings and outside events run non-privileged.
+
+## The `system/` folder
+
+Prompts that familiar and its plugins need for their own machinery live in `system/`, so they don't sit between your own topics. You rarely need to touch them, but they are ordinary workspace files: edit them, and updates of the shipped version are merged like everywhere else.
+
+- `system/*.md` — the core's helpers: `approval-summary.md`, `step-extension.md`.
+- `system/update/` — merging workspace files with new templates.
+- `system/<plugin>/` — a plugin's internals, e.g. `system/research/run.md` (the isolated researcher) or `system/browser/` (recording and running browser automations).
+
+Most are handlers (`system/research/run.md` has the topic `system:research:run`). The files in `system/browser/` are not: the plugin fills in their placeholders and calls the model itself. Such a file only knows the placeholders the shipped version uses, plus `{path.md}` includes. An unknown or removed placeholder is reported as a warning in the daemon log.
 
 ## Skills
 

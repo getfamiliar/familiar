@@ -1,6 +1,6 @@
 import type { HostLanguageModel } from "@getfamiliar/shared";
 import { generateText, Output } from "ai";
-import { renderPrompt } from "../Prompts.js";
+import type { BrowserPrompts } from "../Prompts.js";
 
 /** What a pick decided. */
 export interface PickDecision {
@@ -27,9 +27,14 @@ export const MAX_PICK_LIST_CHARS = 60_000;
  *
  * @param model The model (the executor role).
  * @param currentTime The current-time line (`currentTimeNote`), for "the newest" and dates.
+ * @param prompts The plugin's prompts.
  * @returns The picker.
  */
-export function modelPicker(model: HostLanguageModel, currentTime: () => string): Picker {
+export function modelPicker(
+    model: HostLanguageModel,
+    currentTime: () => string,
+    prompts: BrowserPrompts,
+): Picker {
     return async (items, instruction, signal) => {
         const list = items.map((item, index) => `${index}: ${JSON.stringify(item)}`).join("\n");
         if (list.length > MAX_PICK_LIST_CHARS) {
@@ -39,7 +44,7 @@ export function modelPicker(model: HostLanguageModel, currentTime: () => string)
         }
         const result = await generateText({
             model: model.model,
-            system: renderPrompt("pick", {
+            system: prompts.render("pick", {
                 CURRENT_TIME: currentTime(),
             }),
             prompt: `Instruction: ${instruction}\n\nEntries:\n${list}`,

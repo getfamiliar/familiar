@@ -62,16 +62,13 @@ const MAX_VALUE_CHARS = 4000;
  */
 const MAX_PAYLOAD_CHARS = 5000;
 
-/**
- * Template rendered for handlers with `systemPrompt: none`: the handler
- * body alone, no workspace framing and no runtime facts.
- */
-const NONE_TEMPLATE = "{HANDLER_CONTENT}";
-
 /** `systemPrompt` value selecting the workspace-root `PROMPT.md`. */
 const DEFAULT_TEMPLATE_MODE = "default";
 
-/** `systemPrompt` value selecting {@link NONE_TEMPLATE}. */
+/**
+ * `systemPrompt` value making the handler body itself the template: no
+ * workspace framing, no runtime facts beyond the placeholders it uses.
+ */
 const NONE_TEMPLATE_MODE = "none";
 
 /** Core placeholder whose value needs the banners preloaded from the database. */
@@ -335,7 +332,8 @@ async function loadBanners(
 /**
  * Resolve the template a handler selects via its `systemPrompt`
  * frontmatter: `default` (or absent) → `PROMPT.md`, `none` → the handler
- * body alone, anything else → that workspace-relative file.
+ * body itself (so a `{CACHE_MARKER}` in it works), anything else → that
+ * workspace-relative file.
  *
  * @param handler The resolved handler.
  * @returns The template path (`null` for `none`) and its text.
@@ -344,7 +342,7 @@ async function loadBanners(
 function loadTemplate(handler: HandlerFile): { path: string | null; source: string } {
     const mode = handler.header.systemPrompt ?? DEFAULT_TEMPLATE_MODE;
     if (mode === NONE_TEMPLATE_MODE) {
-        return { path: null, source: NONE_TEMPLATE };
+        return { path: null, source: truncate(handler.body, MAX_FILE_CHARS) };
     }
     const templatePath = mode === DEFAULT_TEMPLATE_MODE ? PROMPT_TEMPLATE_FILE : mode;
     const source = readWorkspaceFile(templatePath);

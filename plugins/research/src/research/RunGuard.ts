@@ -5,7 +5,7 @@ import { type PluginToolCallContext, resolveHandlerPath, ToolError } from "@getf
 import type { ResearchRequest, ResearchStore } from "../store/ResearchStore.js";
 
 /** Topic of the quarantined research run. */
-export const RESEARCH_RUN_TOPIC = "research:run";
+export const RESEARCH_RUN_TOPIC = "system:research:run";
 
 /** Leading YAML frontmatter block. */
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---/;
@@ -25,9 +25,9 @@ export function isIsolatedHandler(source: string): boolean {
  * Make sure a `research_search` / `research_fetch` call comes from a
  * quarantined research run, before anything leaves the house:
  *
- * 1. the calling run's topic is `research:run`;
+ * 1. the calling run's topic is `system:research:run`;
  * 2. its event belongs to a running research request (so a cli-direct
- *    `/research/run …` or a stale run gets nothing);
+ *    `/system/research/run …` or a stale run gets nothing);
  * 3. the handler file the run executes declares `isolated: true` (a
  *    handler edited into a non-isolated one would see the user's data).
  *
@@ -62,7 +62,7 @@ export async function assertResearchRun(
         existsSync(path.join(workspaceDir, relative)),
     );
     if (resolution === null) {
-        return refuse("the handler research/run.md is missing");
+        return refuse("the handler system/research/run.md is missing");
     }
     const source = await readFile(path.join(workspaceDir, resolution.relativePath), "utf8");
     if (!isIsolatedHandler(source)) {

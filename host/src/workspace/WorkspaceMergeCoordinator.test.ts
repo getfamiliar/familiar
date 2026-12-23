@@ -144,10 +144,10 @@ describe("WorkspaceMergeCoordinator", () => {
                 event.isExactTopic,
             ]),
             [
-                ["update:apply-note", "id: core/2026-11-07-demo", true, true],
-                ["update:merge-file", "path: a.md", true, true],
-                ["update:merge-file", "path: b.md", true, true],
-                ["update:merge-file", "path: c.md", true, true],
+                ["system:update:apply-note", "id: core/2026-11-07-demo", true, true],
+                ["system:update:merge-file", "path: a.md", true, true],
+                ["system:update:merge-file", "path: b.md", true, true],
+                ["system:update:merge-file", "path: c.md", true, true],
             ],
         );
         const [reportName] = readdirSync(path.join(workspaceDir, "files", "updates"));

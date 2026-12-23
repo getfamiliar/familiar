@@ -1168,7 +1168,7 @@ export interface PluginManifest {
      * skills). Missing files are seeded into `<home>/workspace/`; later
      * template changes reach the workspace through the workspace updater
      * (fast-forward when the user never edited the file, otherwise the
-     * `update:merge-file` agent run). Plugins typically derive this with
+     * `system:update:merge-file` agent run). Plugins typically derive this with
      * `path.join(import.meta.dirname, "..", "workspace-template")`.
      */
     readonly workspaceTemplate?: string;
@@ -1176,7 +1176,7 @@ export interface PluginManifest {
      * Absolute path to a directory of update notes (`YYYY-MM-DD-<slug>.md`):
      * one-off instructions for changes a template diff cannot express —
      * renamed placeholders, moved files, conventions that affect files the
-     * user created. Each note is applied once by an `update:apply-note`
+     * user created. Each note is applied once by a `system:update:apply-note`
      * agent run and then recorded as done; a fresh install marks every
      * existing note done. Conventionally
      * `path.join(import.meta.dirname, "..", "workspace-updates")`.

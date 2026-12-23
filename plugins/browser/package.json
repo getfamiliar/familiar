@@ -16,7 +16,6 @@
         "image",
         "!image/.build",
         "workspace-template",
-        "prompts",
         "README.md"
     ],
     "engines": {

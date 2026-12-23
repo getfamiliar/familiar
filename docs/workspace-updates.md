@@ -16,8 +16,8 @@ On every daemon start, `WorkspaceUpdater` (`host/src/workspace/`) compares three
 | Workspace file untouched (equals the base) | Replaced by the new template (fast-forward). |
 | Workspace file already equals the new template | Base advances. |
 | New template file, no workspace file | Copied in (seeded). |
-| Template dropped the file, workspace file untouched | Removed. |
-| Template and workspace file both changed | Pending: an `update:merge-file` agent run decides. |
+| Template dropped the file, workspace file untouched | Removed, together with folders that are empty afterwards. |
+| Template and workspace file both changed | Pending: a `system:update:merge-file` agent run decides. |
 | No base known and the file differs (first run, or the user created a file at that path) | Pending (`unknown-base`). |
 | User deleted the file, template changed it | Pending (`live-deleted`). |
 | Template dropped the file, user changed it | Pending (`template-deleted`). |
@@ -28,7 +28,7 @@ When two sources ship the same path, the earlier one wins: core first, then plug
 
 **Plugins added to a running daemon** (`familiar plugins add`) get the same sync right away, limited to that plugin's files and notes; what it leaves open is settled after any update still in progress. With `core.autoUpdate: false` it is skipped and the reload report says so.
 
-**Telling the user.** Automatic overwrites and removals produce a banner written by the host. For what is left open, the host's `WorkspaceMergeCoordinator` starts one exact, privileged agent run per item, in the background after the daemon is up: first one `update:apply-note` event per new update note (handler `update/apply-note.md`), then one `update:merge-file` event per pending file (handler `update/merge-file.md`). It waits for each, so they run one after another, each with a full tool budget and no limit on the number of items. Each run answers with one line (`decided: …` or `question: …`); afterwards the host checks what is still pending, writes the report `files/updates/<date>.md` (commits it) and creates the banners: one summarizing what was updated, one when decisions need the user. Each event's idempotency key fingerprints its item (path, situation, workspace content), so an item an earlier start already handed over — e.g. one the agent left as a question — is not run again until the file changes; such items are only listed under "Still open from an earlier update" when there is something new to report. On daemon shutdown the coordinator stops before the next item; the rest follows on the next start. The policy for merging lives in the workspace skill `skills/workspace-update/SKILL.md`; the chat agent uses it to discuss open items with the user.
+**Telling the user.** Automatic overwrites and removals produce a banner written by the host. For what is left open, the host's `WorkspaceMergeCoordinator` starts one exact, privileged agent run per item, in the background after the daemon is up: first one `system:update:apply-note` event per new update note (handler `system/update/apply-note.md`), then one `system:update:merge-file` event per pending file (handler `system/update/merge-file.md`). It waits for each, so they run one after another, each with a full tool budget and no limit on the number of items. Each run answers with one line (`decided: …` or `question: …`); afterwards the host checks what is still pending, writes the report `files/updates/<date>.md` (commits it) and creates the banners: one summarizing what was updated, one when decisions need the user. Each event's idempotency key fingerprints its item (path, situation, workspace content), so an item an earlier start already handed over — e.g. one the agent left as a question — is not run again until the file changes; such items are only listed under "Still open from an earlier update" when there is something new to report. On daemon shutdown the coordinator stops before the next item; the rest follows on the next start. The policy for merging lives in the workspace skill `skills/workspace-update/SKILL.md`; the chat agent uses it to discuss open items with the user.
 
 **Tools** (group `workspace`): `workspace_update_status` and `workspace_update_diff` (read-only), `workspace_update_resolve` and `workspace_update_note_done` (privileged). **CLI:** `familiar workspace status`, `familiar workspace diff <path>`, `familiar workspace resolve <path> use_template|accept_live [--summary …]`. They work without the daemon.
 
@@ -101,5 +101,5 @@ The prompt placeholder that lists active banners is now called `{BANNER_LIST}`. 
 ### Testing a note
 
 1. Put the note in place and restart the daemon in a dev home (`npm run dev -- start`).
-2. `familiar workspace status` lists it under pending notes; the next start hands it to an `update:apply-note` run.
+2. `familiar workspace status` lists it under pending notes; the next start hands it to a `system:update:apply-note` run.
 3. Check the result with `git -C workspace log -p` and the report in `workspace/files/updates/`.

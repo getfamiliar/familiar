@@ -283,6 +283,18 @@ describe("buildPromptParts", () => {
         assert.equal(parts.templatePath, null);
     });
 
+    it("splits the handler body at its own cache marker for systemPrompt: none", async () => {
+        const parts = await build(
+            loadHandler(
+                "handler-none-marker.md",
+                "---\nsystemPrompt: none\n---\nDo the thing.\n\n{CACHE_MARKER}\nTopic: {EVENT_TOPIC}\n",
+            ),
+        );
+        assert.equal(parts.system, "Do the thing.");
+        assert.equal(parts.userHead, "Topic: chat:telegram");
+        assert.deepEqual(parts.warnings, []);
+    });
+
     it("uses a custom template path", async () => {
         writeFileSync(
             path.join(workspaceRoot, "prompts", "minimal.md"),

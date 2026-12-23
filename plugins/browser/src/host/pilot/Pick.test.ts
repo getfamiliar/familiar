@@ -1,8 +1,17 @@
 import { strict as assert } from "node:assert";
+import path from "node:path";
 import { describe, it } from "node:test";
 import type { HostLanguageModel } from "@getfamiliar/shared";
+import { MockLogger } from "@getfamiliar/shared/testing";
 import { MockLanguageModelV4 } from "ai/test";
+import { BrowserPrompts } from "../Prompts.js";
 import { modelPicker, pickDecision } from "./Pick.js";
+
+/** The prompts as shipped. */
+const PROMPTS = new BrowserPrompts(
+    path.join(import.meta.dirname, "..", "..", "..", "workspace-template"),
+    new MockLogger(),
+);
 
 describe("pickDecision", () => {
     it("sorts and deduplicates positions", () => {
@@ -40,6 +49,7 @@ describe("modelPicker", () => {
         const picker = modelPicker(
             { model, label: "mock/m", provider: "mock", modelId: "m" } as HostLanguageModel,
             () => "Now: 15 Dec 2026.",
+            PROMPTS,
         );
         const decision = await picker(
             [{ date: "01.11." }, { date: "01.12." }],
