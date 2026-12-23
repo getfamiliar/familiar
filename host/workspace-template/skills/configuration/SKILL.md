@@ -12,7 +12,7 @@ Always work in this order:
 
 1. **Read first.** Look at the current state (`config_get` / `mcp_list`) before proposing a change. Never guess key names — check `config_get` output or the recipes below.
 2. **Agree on the change** with the user when it is not exactly what they asked for.
-3. **Edit.** `config_set` / `config_unset` / `mcp_add` / `mcp_remove` / `mcp_set_env`. Edits only change the file; batch related edits.
+3. **Edit.** `config_set` / `config_unset` / `mcp_add` / `mcp_remove` / `mcp_set_env` / `mcp_set_gating`. Edits only change the file; batch related edits.
 4. **Apply** with `config_reload`. It validates everything first and applies nothing on errors — then fix the reported problem and reload again.
 5. **Report** the outcome in plain words: what is active now, what still needs a daemon restart (`familiar stop && familiar start`), which plugins restarted, which MCP servers changed. New tools and settings take effect from the next run on, not in the current one. To use new MCP tools, end your turn and offer the user a test, or start the subagent `skills:configuration:use-new-tools` if it has to happen in this run — see "Using new tools after a reload" in `skills/configuration/mcp.md`.
 
@@ -30,4 +30,4 @@ API keys, tokens and passwords never go through you. They live in the encrypted 
 - Settings in `config.yml` (mail/calendar safety, chat, plugins): read `skills/configuration/config.md`.
 - Models and LLM providers (add a provider via its API key, model ids from models.dev, `defaultModel`, aliases like `fast` / `smart`, reasoning levels such as `@high`, concurrency limits): read `skills/configuration/models.md`.
 - Web interface access (the user asks for a login link or how to reach the web UI; `web_login_link`, `webserver.*` settings, LAN / Tailscale addresses): read `skills/configuration/web-interface.md`.
-- MCP servers in `mcp.yml` (add, remove, env vars, tool gating, where a server keeps its login): read `skills/configuration/mcp.md`. To add a server, follow its "Adding a server" steps: purpose first, then `mcp_registry_search` / `mcp_registry_details`, fit check and tool-gating proposal before `mcp_add`.
+- MCP servers in `mcp.yml` (add, remove, env vars, see and expose further tools of a server, tool gating, where a server keeps its login): read `skills/configuration/mcp.md`. To add a server, follow its "Adding a server" steps: purpose first, then `mcp_registry_search` / `mcp_registry_details`, fit check and tool-gating proposal before `mcp_add`.

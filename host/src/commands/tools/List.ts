@@ -3,7 +3,6 @@ import {
     type ContainerToolInfo,
     createLogger,
     DEFAULT_TOOL_LEVEL,
-    matchesAnyToolPattern,
     prettyStdoutStream,
     renderMarkdown,
     resolveMcpToolNamespaces,
@@ -14,16 +13,16 @@ import { bootstrap } from "../../Bootstrap.js";
 import { readBastionTokenFile } from "../../bastion/BastionToken.js";
 import { lintMcpConfigFile } from "../../mcp/McpConfigLoader.js";
 import { McpRegistry } from "../../mcp/McpRegistry.js";
+import { describeMcpToolAccess } from "../../mcp/McpToolAccess.js";
+import { coerceSchema, listToolsFor } from "../../mcp/McpToolListing.js";
 import { PluginMcpService } from "../../mcp/PluginMcpService.js";
 import {
     type CatalogTool,
-    coerceSchema,
     columnBudgets,
     DAEMON_BASTION_LOOPBACK_URL,
     daemonBastionHeaders,
     filterTools,
     isDaemonRunning,
-    listToolsFor,
     renderAlignedTable,
     renderRawMarkdownTable,
 } from "./render.js";
@@ -86,6 +85,12 @@ export const listCommand = defineCommand({
             description: "Only non-MCP tools (container built-ins + plugin/host-core tools).",
             default: false,
         },
+        all: {
+            type: "boolean",
+            description:
+                "Also show MCP tools the agent cannot see because of allowlist / denylist in mcp.yml, badged with the reason.",
+            default: false,
+        },
         raw: {
             type: "boolean",
             description:
@@ -98,6 +103,7 @@ export const listCommand = defineCommand({
         const search = (typeof args.search === "string" ? args.search : "").trim().toLowerCase();
         const onlyMcp = args.mcp === true;
         const onlyNative = args.native === true;
+        const isShowingHidden = args.all === true;
         const raw = args.raw === true;
 
         if (onlyMcp && onlyNative) {
@@ -128,7 +134,8 @@ export const listCommand = defineCommand({
             tools.push(...(await fetchPluginTools(bastionToken)));
         }
         if (!onlyNative) {
-            tools.push(...(await fetchMcpTools(boot.mcpConfigFile, bastionToken, log)));
+            const mcpTools = await fetchMcpTools(boot.mcpConfigFile, bastionToken, log);
+            tools.push(...mcpTools.filter((t) => isShowingHidden || t.hiddenReason === undefined));
         }
 
         const filtered = filterTools(tools, search);
@@ -167,7 +174,7 @@ export const listCommand = defineCommand({
         const summary =
             `Listed ${filtered.length} tool${filtered.length === 1 ? "" : "s"} ` +
             `across ${sections.length} group${sections.length === 1 ? "" : "s"}. ` +
-            `${verbosityHint}\`--mcp\` for only MCP tools, \`--native\` for all others.`;
+            `${verbosityHint}\`--mcp\` for only MCP tools, \`--native\` for all others, \`--all\` to include MCP tools hidden by gating.`;
         parts.push(raw ? `${summary}\n` : renderMarkdown(`\n${summary}\n`));
 
         process.stdout.write(parts.join(""));
@@ -260,7 +267,8 @@ async function fetchPluginTools(bastionToken: string | null): Promise<CatalogToo
  * Enumerate MCP tools through the live bastion, exactly as the old `mcp
  * functions` command did. Each MCP's tools group under the MCP id.
  * Lints `mcp.yml` first; a malformed file fails the command (it
- * wouldn't load at daemon start either).
+ * wouldn't load at daemon start either). Tools hidden by the entry's
+ * gating are included with their `hiddenReason`; the caller filters.
  */
 async function fetchMcpTools(
     mcpConfigFile: string,
@@ -302,22 +310,11 @@ async function fetchMcpTools(
                 continue;
             }
             for (const t of result.tools) {
-                // Mirror the container's gating so the operator sees the
-                // same surface the agent does: allowlist → denylist →
-                // approval → privileged (matched on the bare tool name).
-                if (entry.allowlist.length > 0 && !matchesAnyToolPattern(entry.allowlist, t.name)) {
-                    continue;
-                }
-                if (matchesAnyToolPattern(entry.denylist, t.name)) {
-                    continue;
-                }
-                let level: ToolLevel = DEFAULT_TOOL_LEVEL;
-                if (matchesAnyToolPattern(entry.approval, t.name)) {
-                    level = "approval";
-                }
-                if (matchesAnyToolPattern(entry.privileged, t.name)) {
-                    level = "privileged";
-                }
+                const gated = describeMcpToolAccess(t.name, entry);
+                const visibility =
+                    gated.access === "hidden"
+                        ? { level: DEFAULT_TOOL_LEVEL, hiddenReason: gated.reason }
+                        : { level: gated.access };
                 out.push({
                     name: t.name,
                     description: t.description,
@@ -325,7 +322,7 @@ async function fetchMcpTools(
                     origin: "mcp",
                     inputSchema: t.inputSchema,
                     outputSchema: t.outputSchema,
-                    level,
+                    ...visibility,
                     namespaces: resolveMcpToolNamespaces(t.name, entry.namespaces),
                 });
             }

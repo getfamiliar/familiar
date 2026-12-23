@@ -6,9 +6,10 @@ import { readBastionTokenFile } from "../../bastion/BastionToken.js";
 import { lintMcpConfigFile } from "../../mcp/McpConfigLoader.js";
 import type { McpEntry } from "../../mcp/McpEntry.js";
 import { McpRegistry } from "../../mcp/McpRegistry.js";
+import { listToolsFor } from "../../mcp/McpToolListing.js";
 import { findUnmatchedToolPatterns, TOOL_GATING_FIELDS } from "../../mcp/McpToolPatternLint.js";
 import { PluginMcpService } from "../../mcp/PluginMcpService.js";
-import { DAEMON_BASTION_LOOPBACK_URL, isDaemonRunning, listToolsFor } from "./render.js";
+import { DAEMON_BASTION_LOOPBACK_URL, isDaemonRunning } from "./render.js";
 
 /**
  * `familiar tools lint-mcps` — validate `config/mcp.yml` (readable or

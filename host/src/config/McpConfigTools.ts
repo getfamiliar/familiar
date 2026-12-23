@@ -1,17 +1,18 @@
-import { existsSync, readFileSync } from "node:fs";
 import { type PluginTool, RESERVED_GROUP_NAMES, runJsonTool, ToolError } from "@getfamiliar/shared";
 import { isMap, parse, parseDocument, stringify } from "yaml";
 import { lintMcpConfigFile } from "../mcp/McpConfigLoader.js";
 import type { McpEnvVar } from "../mcp/McpEntry.js";
 import { isSecretMcpEnv, mcpEnvSecretName } from "../mcp/McpSecrets.js";
 import { appendEntry } from "../mcp/McpYamlAppender.js";
-import { removeMapEntry, writeConfigAtomically } from "../utils/ConfigDocument.js";
+import { removeMapEntry } from "../utils/ConfigDocument.js";
 import {
     CONFIG_TOOL_GROUP,
     type ConfigToolsDeps,
     secretRefusedError,
 } from "./ConfigToolSupport.js";
+import { readMcpText, writeLintedMcp } from "./McpConfigFile.js";
 import { buildMcpExecuteCommandTool } from "./McpExecuteCommandTool.js";
+import { buildMcpListToolsTool, buildMcpSetGatingTool } from "./McpGatingTools.js";
 import { buildMcpRegistryDetailsTool } from "./McpRegistryDetailsTool.js";
 import { buildMcpRegistrySearchTool } from "./McpRegistrySearchTool.js";
 import { MASKED_SECRET_VALUE } from "./SecretKeys.js";
@@ -26,7 +27,7 @@ const MCP_ID_PATTERN = /^[a-z][a-z0-9]*$/;
  * `config_*` tools they only edit the file; `config_reload` applies it.
  *
  * @param deps Shared config-tool dependencies.
- * @returns `mcp_registry_search`, `mcp_registry_details`, `mcp_list`, `mcp_add`, `mcp_remove`, `mcp_set_env`, `mcp_execute_bash_command`.
+ * @returns `mcp_registry_search`, `mcp_registry_details`, `mcp_list`, `mcp_add`, `mcp_remove`, `mcp_set_env`, `mcp_list_tools`, `mcp_set_gating`, `mcp_execute_bash_command`.
  */
 export function buildMcpConfigTools(deps: ConfigToolsDeps): readonly PluginTool[] {
     return [
@@ -36,6 +37,8 @@ export function buildMcpConfigTools(deps: ConfigToolsDeps): readonly PluginTool[
         buildMcpAddTool(deps),
         buildMcpRemoveTool(deps),
         buildMcpSetEnvTool(deps),
+        buildMcpListToolsTool(deps),
+        buildMcpSetGatingTool(deps),
         buildMcpExecuteCommandTool(deps),
     ];
 }
@@ -331,16 +334,6 @@ function envList(raw: unknown): (Partial<McpEnvVar> & { readonly name: string })
 }
 
 /**
- * Read `mcp.yml` text; a missing file reads as empty.
- *
- * @param mcpConfigFile Absolute path.
- * @returns The file content.
- */
-function readMcpText(mcpConfigFile: string): string {
-    return existsSync(mcpConfigFile) ? readFileSync(mcpConfigFile, "utf-8") : "";
-}
-
-/**
  * Parse `mcp.yml` into its root mapping.
  *
  * @param mcpConfigFile Absolute path.
@@ -357,27 +350,4 @@ function readMcpTree(mcpConfigFile: string): Record<string, unknown> {
     return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
         ? (parsed as Record<string, unknown>)
         : {};
-}
-
-/**
- * Write `mcp.yml` and lint it, restoring the previous content on errors.
- *
- * @param mcpConfigFile Absolute path.
- * @param text New content.
- * @throws ToolError `InvalidConfig` listing the lint errors (file restored).
- */
-function writeLintedMcp(mcpConfigFile: string, text: string): void {
-    try {
-        writeConfigAtomically(mcpConfigFile, text, () => {
-            const lint = lintMcpConfigFile(mcpConfigFile);
-            if (!lint.ok) {
-                throw new Error(lint.errors.join("; "));
-            }
-        });
-    } catch (err) {
-        throw new ToolError(
-            "InvalidConfig",
-            `mcp.yml would become invalid, change rolled back: ${(err as Error).message}`,
-        );
-    }
 }

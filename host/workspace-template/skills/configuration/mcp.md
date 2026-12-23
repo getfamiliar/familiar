@@ -52,7 +52,7 @@ Match the tool list against the purpose and propose gating to the user (globs ov
 - `denylist` — what clearly isn't needed: admin, user/permission management, delete, bulk operations.
 - `approval` / `privileged` — writing or destructive tools the job does need (the `destructive` hint helps; without hints, judge by name and description: `create_*`, `update_*`, `delete_*`, `merge_*`, `send_*`).
 
-If no tool list is published, derive the likely tools from the README now and verify them with `tool_list` after `config_reload` (step 7).
+If no tool list is published, derive the likely tools from the README now and verify them with `mcp_list_tools` after `config_reload` (step 7).
 
 ### 6. Explain and ask
 
@@ -64,7 +64,7 @@ Summarize for the user: which server and why, its rating with the main findings,
 2. If `secretsToEnter` is not empty: call `ask_secret` once per listed name, before the reload — see "Entering secrets" below. If the user cancels one, stop here: tell them the server can't start without it and leave the entry in place, so they can enter it later.
 3. Run any setup command with `mcp_execute_bash_command`. A login writes its token into the server's persistent storage, so it is done once, not per run.
 4. `config_reload`. The report lists added / removed / changed servers.
-5. Test it — see "Using new tools after a reload" below. Check with `tool_list` (filter by the id) that the gating leaves exactly the intended tools, and tighten it with `mcp_remove` + `mcp_add` if not. Errors while starting a server show up in `log_search` with `mcp: "<id>"`.
+5. Test it — see "Using new tools after a reload" below. Check with `mcp_list_tools({ id })` that the gating leaves exactly the intended tools (this works right after the reload, in the same run), and correct it with `mcp_set_gating` + `config_reload` if not. Errors while starting a server show up in `log_search` with `mcp: "<id>"`.
 
 ## Using new tools after a reload
 
@@ -147,6 +147,22 @@ Some servers need a one-time step outside the MCP protocol: a login (`--login`),
 - If the result says `running: true`, the command is waiting, typically for the user to complete a device-code login. Relay the code and URL from `output` to the user (`send_chat`), then call `mcp_execute_bash_command({ callId, waitSeconds: 120 })` until `running` is false. Use `{ callId, stop: true }` to abort.
 - `output` has every configured secret replaced by `***`. Never ask the user to reveal it.
 
+## Exposing more (or fewer) tools of a server
+
+`tool_list` only shows the tools the gating lets through. When the user asks what else a server can do, or a task needs a tool you don't have, look at the full list:
+
+1. `mcp_list_tools({ id })` lists every tool the running server offers with its `access`: `default`, `approval`, `privileged`, or `hidden` with the `reason` (not in the allowlist, or the denylist glob that matches). Hidden tools cannot be called.
+2. Tell the user which hidden tools fit what they want, and propose a level for each: read tools as they are, tools that write or delete under `approval` (or `privileged`). `readOnly` / `destructive` are the server's own claims; judge by name and description too. Get an explicit go-ahead before you expose anything.
+3. `mcp_set_gating` with the lists that change. A list you pass replaces the old one, so include the entries to keep (`mcp_list` shows them); lists you omit stay. An empty list removes it — without an `allowlist`, everything outside the `denylist` is exposed, so don't empty it just to add one tool. A tool the `denylist` hides has to come off that list; the `allowlist` doesn't override it.
+4. Call `mcp_list_tools` again: `afterReload` shows what changes. If a tool has none although it should, a glob doesn't match its name.
+5. `config_reload`. The new tools are available from the next run on, see "Using new tools after a reload".
+
+Example — expose `create_issue`, with approval, on a server that so far only allows `get_*`:
+
+```json
+{ "id": "github", "allowlist": ["get_*", "create_issue"], "approval": ["create_issue"] }
+```
+
 ## Changing existing servers
 
-`mcp_set_env` sets one non-secret env var, `mcp_remove` deletes an entry (to change gating or other fields, remove and re-add it). Call `config_reload` afterwards. Changing anything in an entry (env, args, gating) restarts that one server on reload; the others keep running.
+`mcp_set_env` sets one non-secret env var, `mcp_set_gating` changes the tool gating (see above), `mcp_remove` deletes an entry (to change other fields, remove and re-add it). Call `config_reload` afterwards. Changing anything in an entry (env, args, gating) restarts that one server on reload; the others keep running.

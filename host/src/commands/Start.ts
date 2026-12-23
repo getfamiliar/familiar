@@ -68,6 +68,7 @@ import { PostgresContainer } from "../db/PostgresContainer.js";
 import { McpCommandRunner } from "../mcp/McpCommandRunner.js";
 import { McpGateway } from "../mcp/McpGateway.js";
 import { McpRegistry } from "../mcp/McpRegistry.js";
+import { listToolsFor } from "../mcp/McpToolListing.js";
 import { defaultProviderError } from "../models/InferenceKeys.js";
 import {
     type ResolvedProvider,
@@ -648,6 +649,7 @@ export const startCommand = defineCommand({
                     mcpConfigFile: boot.mcpConfigFile,
                     config,
                     mcpRegistry,
+                    listMcpTools: (id) => listToolsFor(pluginHost.mcp, id),
                     reloader,
                     isPluginToolGroup: (id) => pluginToolsRegistry.hasPlugin(id),
                     boot,

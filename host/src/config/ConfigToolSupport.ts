@@ -2,6 +2,7 @@ import { type Logger, ToolError } from "@getfamiliar/shared";
 import type { Bootstrap } from "../Bootstrap.js";
 import type { McpCommandRunner } from "../mcp/McpCommandRunner.js";
 import type { McpRegistry } from "../mcp/McpRegistry.js";
+import type { McpListResult } from "../mcp/McpToolListing.js";
 import type { DaemonReloader } from "../reload/DaemonReloader.js";
 import type { HostConfigService } from "../utils/ConfigService.js";
 
@@ -15,6 +16,8 @@ export interface ConfigToolsDeps {
     readonly config: HostConfigService;
     /** The daemon's parsed `mcp.yml` (live state). */
     readonly mcpRegistry: McpRegistry;
+    /** Every tool a running MCP server reports, before any gating. */
+    readonly listMcpTools: (id: string) => Promise<McpListResult>;
     /** Applies both files to the running daemon. */
     readonly reloader: DaemonReloader;
     /** Whether a plugin with this id contributes tools (MCP ids must not clash). */

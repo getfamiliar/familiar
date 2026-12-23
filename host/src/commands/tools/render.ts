@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { BASTION_TOKEN_HEADER, escapeTableCell, type ToolLevel } from "@getfamiliar/shared";
-import type { PluginMcpService } from "../../mcp/PluginMcpService.js";
+import type { JsonSchemaObject, JsonSchemaProperty } from "../../mcp/McpToolListing.js";
 import { isProcessAlive } from "../pidfile.js";
 
 /**
@@ -49,6 +49,8 @@ export interface CatalogTool {
     readonly origin: ToolOrigin;
     /** Security level. MCP tools are unclassified and reported as `default`. */
     readonly level: ToolLevel;
+    /** Why `mcp.yml` gating hides the tool from the agent (`tools list --all`); absent ⇒ exposed. */
+    readonly hiddenReason?: string;
     /** Handler namespaces the tool is restricted to; absent / empty ⇒ unrestricted. */
     readonly namespaces?: readonly string[];
     /** Argument JSON Schema, when known (built-ins, plugin tools, MCP tools all carry one). */
@@ -56,30 +58,6 @@ export interface CatalogTool {
     /** Return JSON Schema — only MCP tools advertise one. */
     readonly outputSchema?: JsonSchemaObject;
 }
-
-export interface JsonSchemaProperty {
-    readonly type?: string | readonly string[];
-    readonly description?: string;
-    readonly enum?: readonly unknown[];
-    readonly items?: unknown;
-}
-
-export interface JsonSchemaObject extends JsonSchemaProperty {
-    readonly properties?: Record<string, JsonSchemaProperty>;
-    readonly required?: readonly string[];
-}
-
-/** Tool record projected from an MCP SDK `listTools` response. */
-export interface McpToolRecord {
-    readonly name: string;
-    readonly description: string;
-    readonly inputSchema: JsonSchemaObject | undefined;
-    readonly outputSchema: JsonSchemaObject | undefined;
-}
-
-export type McpListResult =
-    | { kind: "ok"; tools: McpToolRecord[] }
-    | { kind: "error"; message: string };
 
 /**
  * Per-column character budgets used to pre-wrap cell content so each
@@ -395,28 +373,17 @@ export function typeFor(prop: JsonSchemaProperty | undefined): string {
 }
 
 /**
- * Narrow `unknown` to {@link JsonSchemaObject} when it looks like a
- * JSON-Schema object (a plain object, not an array). Returns `undefined`
- * otherwise — the renderer treats that as "schema not provided".
- */
-export function coerceSchema(value: unknown): JsonSchemaObject | undefined {
-    if (value === null || value === undefined) {
-        return undefined;
-    }
-    if (typeof value !== "object" || Array.isArray(value)) {
-        return undefined;
-    }
-    return value as JsonSchemaObject;
-}
-
-/**
  * Prefix a tool's description with compact badges so its restrictions are
  * visible in every render mode without a dedicated column: `[level]` for
- * a non-`default` level, `[ns: mail, research]` for a tool restricted to
+ * a non-`default` level, `[hidden: not in allowlist]` for an MCP tool the
+ * agent cannot see, `[ns: mail, research]` for a tool restricted to
  * handler namespaces. Unrestricted `default` tools are shown unbadged.
  */
 export function withLevelBadge(tool: CatalogTool): string {
     const badges: string[] = [];
+    if (tool.hiddenReason !== undefined) {
+        badges.push(`[hidden: ${tool.hiddenReason}]`);
+    }
     if (tool.level !== "default") {
         badges.push(`[${tool.level}]`);
     }
@@ -445,39 +412,6 @@ export function filterTools(tools: readonly CatalogTool[], search: string): Cata
             tool.name.toLowerCase().includes(search) ||
             tool.description.toLowerCase().includes(search),
     );
-}
-
-/**
- * Call `listTools` against one MCP key and project the response down to
- * {@link McpToolRecord}s. Errors are returned as a value so the caller
- * can continue with the next MCP instead of aborting the whole listing.
- */
-export async function listToolsFor(service: PluginMcpService, key: string): Promise<McpListResult> {
-    try {
-        const client = service.getByKey(key);
-        const response = (await client.listTools()) as { tools?: ReadonlyArray<unknown> };
-        const tools: McpToolRecord[] = [];
-        for (const raw of response.tools ?? []) {
-            if (raw === null || typeof raw !== "object") {
-                continue;
-            }
-            const obj = raw as Record<string, unknown>;
-            const name = typeof obj.name === "string" ? obj.name : "";
-            const description = typeof obj.description === "string" ? obj.description : "";
-            if (name.length === 0) {
-                continue;
-            }
-            tools.push({
-                name,
-                description,
-                inputSchema: coerceSchema(obj.inputSchema),
-                outputSchema: coerceSchema(obj.outputSchema),
-            });
-        }
-        return { kind: "ok", tools };
-    } catch (err) {
-        return { kind: "error", message: err instanceof Error ? err.message : String(err) };
-    }
 }
 
 /**
