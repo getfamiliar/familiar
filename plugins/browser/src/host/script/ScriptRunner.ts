@@ -8,6 +8,7 @@ import { resolveShortSelector, withShortSelectors } from "../run/SelectorGenerat
 import { type RunVariables, type TotpParameters, totpCode } from "../run/Variables.js";
 import { type Action, type CachedElement, isHostAllowed } from "../store/Automation.js";
 import { elementText, lookAlikes } from "./ElementProbes.js";
+import { LabelRuleSchema, labelMismatch } from "./LabelGuard.js";
 import { helperFunctions } from "./ScriptApi.js";
 import {
     type CallSite,
@@ -204,8 +205,13 @@ const ActionOptionsSchema = z
         approval: z.boolean().optional(),
         gate: z.boolean().optional(),
         textMayChange: z.boolean().optional(),
+        label: LabelRuleSchema.optional(),
     })
-    .strict();
+    .strict()
+    .refine(
+        (options) => options.label === undefined || options.textMayChange !== true,
+        "label and textMayChange exclude each other (label checks the text, textMayChange turns the check off)",
+    );
 type ActionOptions = z.infer<typeof ActionOptionsSchema>;
 
 /** A condition of wait_for / request_user_intervention. */
@@ -677,18 +683,15 @@ class ScriptBrowser {
             }
         }
         const found = await this.search(target, site, options, undefined);
-        // A replacement must show what the cached element showed: a search
-        // for "the Sign in button" may well offer the "Sign out" one.
-        const fresh =
-            found !== undefined &&
-            cached?.text !== undefined &&
-            found.text !== undefined &&
-            !options.textMayChange &&
-            normalizeLabel(found.text) !== normalizeLabel(cached.text)
+        // A replacement must pass the label guard too: a search for
+        // "the Sign in button" may well offer the "Sign out" one.
+        const mismatch =
+            found?.text === undefined || options.textMayChange
                 ? undefined
-                : found;
-        if (found !== undefined && fresh === undefined) {
-            problem = `${problem}; a fresh search only found an element showing "${found.text}" instead of "${cached?.text}"`;
+                : labelMismatch(found.text, cached?.text, options.label);
+        const fresh = mismatch === undefined ? found : undefined;
+        if (mismatch !== undefined) {
+            problem = `${problem}; a fresh search only found an element showing "${found?.text}" ${mismatch}`;
         }
         if (fresh !== undefined) {
             const retry = await this.attempt(
@@ -804,10 +807,23 @@ class ScriptBrowser {
                     selector = resolved;
                 }
             }
-            if (element.text !== undefined && !options.textMayChange) {
+            if (
+                (element.text !== undefined || options.label !== undefined) &&
+                !options.textMayChange
+            ) {
                 const now = await elementText(driver, selector);
-                if (now !== undefined && normalizeLabel(now) !== normalizeLabel(element.text)) {
-                    return `the element now shows "${now}" instead of "${element.text}" (if its label changes from run to run, give the call textMayChange: true; if it means something else now, the page is in another state)`;
+                const mismatch =
+                    now === undefined ? undefined : labelMismatch(now, element.text, options.label);
+                if (mismatch !== undefined) {
+                    return `the element now shows "${now}" ${mismatch} (if part of its label changes from run to run, give the call label: { contains: "…" } or label: { matches: "…" } with as much of the constant text as possible, or textMayChange: true when nothing in it is constant; if it means something else now, the page is in another state)`;
+                }
+                if (now === undefined && options.label !== undefined && this.input.isRecording) {
+                    this.emit({
+                        type: "warning",
+                        line: site.line,
+                        message:
+                            "the element shows no readable text (an icon, an input or inside a frame), so its label option checks nothing: remove it",
+                    });
                 }
             }
             const occlusion = await checkOcclusion(driver, selector, method);
@@ -1161,6 +1177,11 @@ function parseOptions(value: ScriptValue, name: string): ActionOptions {
             `${name}: invalid options (${parsed.error.issues.map((issue) => `${issue.path.join(".") || "opts"}: ${issue.message}`).join("; ")})`,
         );
     }
+    if (parsed.data.label !== undefined && METHODS[name] === undefined) {
+        throw new Error(
+            `${name}: label only works with ${Object.keys(METHODS).join(", ")} (they act on one element)`,
+        );
+    }
     return parsed.data;
 }
 
@@ -1210,16 +1231,6 @@ function conditionExpectation(condition: z.infer<typeof ConditionSchema>): PageE
         ...(condition.url === undefined ? {} : { urlMatches: urlPattern(condition.url) }),
         ...(condition.downloads === undefined ? {} : { downloads: condition.downloads }),
     };
-}
-
-/**
- * A label for comparison: whitespace collapsed, case ignored.
- *
- * @param text Label.
- * @returns Normalized label.
- */
-function normalizeLabel(text: string): string {
-    return text.replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 /**

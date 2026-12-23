@@ -125,7 +125,8 @@ export const CachedElementSchema = z.object({
     /**
      * The element's visible text when it was found: a replay refuses an
      * element that now shows something else ("Sign out" where "Sign in"
-     * was). Absent with `textMayChange`.
+     * was), a trailing counter like "(3)" aside. Not compared when the
+     * call has its own `label` rule. Absent with `textMayChange`.
      */
     text: z.string().optional(),
     /** Set when a run replaced the element (healing). */

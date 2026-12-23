@@ -267,6 +267,89 @@ describe("runScript: fixed targets", () => {
         assert.equal(page.replayed.length, 1);
     });
 
+    /** Click a stored "Filter" button that now shows another label. */
+    const clickFilter = async (now: string, options = "", stored = "Filter") => {
+        const page = new FakePage();
+        page.elements.set("xpath=/filter", { label: now, showsAfter: "Results" });
+        page.searches.set("the filter button", ["xpath=/filter"]);
+        const { outcome } = await run(
+            page,
+            `click("the filter button", { ${options} expect: { text: "Results" } });`,
+            {
+                elements: {
+                    "click:the filter button": {
+                        selector: "xpath=/filter",
+                        description: "filter",
+                        text: stored,
+                    },
+                },
+            },
+        );
+        return { outcome, clicks: page.replayed.length };
+    };
+
+    it("ignores a trailing counter in parentheses, in both directions", async () => {
+        assert.equal((await clickFilter("Filter (1)")).outcome.ok, true);
+        assert.equal((await clickFilter("Filter", "", "Filter (12)")).outcome.ok, true);
+        assert.equal((await clickFilter("Filter (99+)", "", "Filter (2)")).outcome.ok, true);
+        assert.equal((await clickFilter("Reset filter (1)")).clicks, 0);
+        assert.equal((await clickFilter("(2)", "", "(1)")).clicks, 0);
+    });
+
+    it("checks a label rule by substring", async () => {
+        const rule = 'label: { contains: "filter:" },';
+        assert.equal((await clickFilter("Filter: active", rule)).outcome.ok, true);
+        const refused = await clickFilter("Sort: newest", rule);
+        assert.equal(refused.clicks, 0);
+        assert.match(
+            refused.outcome.failure?.reason ?? "",
+            /shows "Sort: newest" instead of a label containing "filter:"/,
+        );
+    });
+
+    it("checks a label rule by regular expression", async () => {
+        const rule = String.raw`label: { matches: "^filter( \\d+)?$" },`;
+        assert.equal((await clickFilter("Filter 3", rule)).outcome.ok, true);
+        assert.equal((await clickFilter("Filter reset", rule)).clicks, 0);
+    });
+
+    it("applies a label rule to an element found for the first time", async () => {
+        const page = loginPage();
+        const { outcome } = await run(
+            page,
+            'click("the Anmelden button", { label: { contains: "Abmelden" }, expect: { url: "*" } });',
+        );
+        assert.equal(outcome.ok, false);
+        assert.deepEqual(page.replayed, []);
+    });
+
+    it("refuses broken label rules", async () => {
+        for (const [options, message] of [
+            ['label: { matches: "(" },', /label/],
+            ['label: { contains: " " },', /label/],
+            ['label: { contains: "a", matches: "a" },', /label/],
+            ['label: { contains: "Filter" }, textMayChange: true,', /exclude each other/],
+        ] as const) {
+            const { outcome, clicks } = await clickFilter("Filter", options);
+            assert.equal(clicks, 0);
+            assert.match(outcome.failure?.reason ?? "", message);
+        }
+        const { outcome } = await run(
+            loginPage(),
+            'act("sign in", { label: { contains: "x" }, expect: { text: "x" } });',
+        );
+        assert.match(outcome.failure?.reason ?? "", /act: label only works with click/);
+    });
+
+    it("stops a label pattern that backtracks without end", async () => {
+        const { outcome, clicks } = await clickFilter(
+            `${"a".repeat(60)}!`,
+            'label: { matches: "^(a+)+$" },',
+        );
+        assert.equal(clicks, 0);
+        assert.match(outcome.failure?.reason ?? "", /could not be checked/);
+    });
+
     it("heals a lost element by a fresh search and reports it", async () => {
         const page = loginPage();
         page.elements.set("xpath=/old", { label: "Anmelden", isGone: true });

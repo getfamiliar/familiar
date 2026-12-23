@@ -35,7 +35,7 @@ export interface ApiFunction {
 
 /** Options every action takes. */
 const ACTION_OPTIONS =
-    "opts: { expect?: { text?, absent?, url?, downloads?, dialog? }, optional?: true (skip when the element is missing), approval?: true (ask the user first), gate?: true (access unlocked by hand; see rules), textMayChange?: true (the element's own label differs per run) }";
+    'opts: { expect?: { text?, absent?, url?, downloads?, dialog? }, optional?: true (skip when the element is missing), approval?: true (ask the user first), gate?: true (access unlocked by hand; see rules), label?: { contains: "text" } | { matches: "regex as text" } (only click/fill/select/press: what the element\'s own label must show, when part of it differs per run; case ignored), textMayChange?: true (no label check at all) }';
 
 /** Every function of the language, in reference order. */
 export const API_FUNCTIONS: readonly ApiFunction[] = [
