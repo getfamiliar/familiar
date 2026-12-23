@@ -64,7 +64,23 @@ Summarize for the user: which server and why, its rating with the main findings,
 2. If `secretsToEnter` is not empty: call `ask_secret` once per listed name, before the reload — see "Entering secrets" below. If the user cancels one, stop here: tell them the server can't start without it and leave the entry in place, so they can enter it later.
 3. Run any setup command with `mcp_execute_bash_command`. A login writes its token into the server's persistent storage, so it is done once, not per run.
 4. `config_reload`. The report lists added / removed / changed servers.
-5. In your next run the server's tools are available — check with `tool_list` (filter by the id) that the gating leaves exactly the intended tools, and tighten it with `mcp_remove` + `mcp_add` if not. Errors while starting a server show up in `log_search` with `mcp: "<id>"`.
+5. Test it — see "Using new tools after a reload" below. Check with `tool_list` (filter by the id) that the gating leaves exactly the intended tools, and tighten it with `mcp_remove` + `mcp_add` if not. Errors while starting a server show up in `log_search` with `mcp: "<id>"`.
+
+## Using new tools after a reload
+
+Your current run keeps the tool set it started with. After `config_reload` (or an `ask_secret` that applied the change), new or changed MCP tools are **not** available to you in this run — not through `tool_list`, not through `tool_call`, and not by reloading again. That is expected and no sign of a failed installation, so don't investigate it. Pick one of two ways:
+
+- **Default, in a chat: finish and offer the test.** Tell the user the server is installed and ask whether you should test it now, naming a harmless read-only call you would make. Then end your turn. Their answer starts a new run, which has the tools.
+- **Only when the result is needed in this same run** (the user already asked for a task that needs the new tools, or nobody is there to answer): start a subagent, which gets the new tool set:
+
+```json
+{
+  "topic": "skills:configuration:use-new-tools",
+  "prompt": "MCP server `github` was just added. Task: list the open issues of example/repo with title and number. Read only."
+}
+```
+
+Call `start_subagent` with these arguments after the reload. Put everything the subagent needs into `prompt`: the server id, the concrete task, and what it must not do. It returns its result to you.
 
 ## Entering secrets
 

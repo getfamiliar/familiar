@@ -189,7 +189,7 @@ only.
 3. **Applies the diff in the gateway.** Removed and changed ids get their transport stopped (`familiar-mcp-<id>` is removed), changed and added ids get a fresh transport, and unchanged ids keep theirs. A request still in flight on a replaced transport is cut off; during the swap the affected ids answer 404. Newly referenced npm/pypi runtime images are built on demand.
 4. **Resyncs the clients.** Host-side plugin MCP sessions of removed and changed ids are dropped and reconnect on their next call. Every catalog entry carries a `generation` that changes whenever its transport is rebuilt; the agent container checks the catalog at the start of every agentrun and reconnects only ids whose generation changed (a fresh stdio child has not seen the old session's `initialize`). An id that failed to connect is retried only after its generation changes.
 
-Runs already in progress keep the tool set they started with; new tools appear from the next agentrun on.
+Runs already in progress keep the tool set they started with; new tools appear from the next agentrun on. The `configuration` skill therefore has the agent end its turn and offer a test, or, when the tools are needed in the same run, start the subagent `skills:configuration:use-new-tools` (`skills/configuration/use-new-tools.md`), which gets the new tool set.
 
 ### Agent tools
 

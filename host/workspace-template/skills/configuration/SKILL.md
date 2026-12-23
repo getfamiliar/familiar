@@ -14,7 +14,7 @@ Always work in this order:
 2. **Agree on the change** with the user when it is not exactly what they asked for.
 3. **Edit.** `config_set` / `config_unset` / `mcp_add` / `mcp_remove` / `mcp_set_env`. Edits only change the file; batch related edits.
 4. **Apply** with `config_reload`. It validates everything first and applies nothing on errors — then fix the reported problem and reload again.
-5. **Report** the outcome in plain words: what is active now, what still needs a daemon restart (`familiar stop && familiar start`), which plugins restarted, which MCP servers changed. New tools and settings take effect from the next run on, not in the current one.
+5. **Report** the outcome in plain words: what is active now, what still needs a daemon restart (`familiar stop && familiar start`), which plugins restarted, which MCP servers changed. New tools and settings take effect from the next run on, not in the current one. To use new MCP tools, end your turn and offer the user a test, or start the subagent `skills:configuration:use-new-tools` if it has to happen in this run — see "Using new tools after a reload" in `skills/configuration/mcp.md`.
 
 ## Secrets
 
