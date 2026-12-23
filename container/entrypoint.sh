@@ -46,7 +46,9 @@ useradd -u "${UNPRIV_UID}" -g familiar -m -d /home/unpriv -s /bin/bash unpriv
 
 # Two narrow rules: priv may drop to unpriv (run bash unprivileged), and priv
 # may run the fixed normalizer as root (post-bash ownership/mode reconcile).
+# env_keep carries the Python setting exported below across sudo's env reset.
 cat > /etc/sudoers.d/familiar <<'EOF'
+Defaults env_keep += "PYTHONDONTWRITEBYTECODE"
 priv ALL=(unpriv) NOPASSWD: ALL
 priv ALL=(root) NOPASSWD: /usr/local/bin/familiar-normalize
 EOF
@@ -81,6 +83,10 @@ EOF
 # gosu drops from root to the priv user (= host operator uid) and execs,
 # leaving no privileged process behind.
 export HOME=/home/priv
+# Scripts the agent runs via the bash tool must not leave __pycache__ folders in
+# the workspace. Not PYTHONPYCACHEPREFIX: it would also ignore the bytecode the
+# installed packages ship with, so their first import would recompile everything.
+export PYTHONDONTWRITEBYTECODE=1
 umask 0027
 cd /app
 exec gosu priv:familiar npx nodemon \
