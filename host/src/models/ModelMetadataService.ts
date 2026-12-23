@@ -46,6 +46,14 @@ export interface ModelMetadataServiceConfig {
      * catalogue doesn't cover a provider key.
      */
     readonly listPluginProviders: () => readonly ModelProviderDescriptor[];
+    /**
+     * The provider's own model list, asked last: for models whose limits
+     * neither models.dev nor a plugin knows.
+     */
+    readonly lookupProviderList: (
+        provider: string,
+        model: string,
+    ) => Promise<ModelMetaData | undefined>;
     /** Logger child for refresh + lookup lines. */
     readonly log: Logger;
 }
@@ -68,6 +76,7 @@ export class ModelMetadataService {
     private readonly cacheFile: string;
     private readonly lookupPluginMeta: ModelMetadataServiceConfig["lookupPluginMeta"];
     private readonly listPluginProviders: ModelMetadataServiceConfig["listPluginProviders"];
+    private readonly lookupProviderList: ModelMetadataServiceConfig["lookupProviderList"];
     private readonly log: Logger;
     /** Parsed catalogue, populated by {@link refresh} or a lazy disk read. */
     private catalogue: ModelsDevCatalogue | undefined;
@@ -76,6 +85,7 @@ export class ModelMetadataService {
         this.cacheFile = path.join(config.tmpDir, CACHE_FILENAME);
         this.lookupPluginMeta = config.lookupPluginMeta;
         this.listPluginProviders = config.listPluginProviders;
+        this.lookupProviderList = config.lookupProviderList;
         this.log = config.log;
     }
 
@@ -136,12 +146,33 @@ export class ModelMetadataService {
     /**
      * Resolve metadata for a `(provider, model)` pair. Checks the
      * models.dev catalogue first; on a miss, delegates to the plugin
-     * fallback. Returns `undefined` when neither source knows the model.
+     * fallback. When that leaves both limits open, the provider's own model
+     * list fills the gaps. Returns `undefined` when no source knows the model.
      *
      * @param provider Resolved provider id (e.g. `deepseek`, `featherless`).
      * @param model Resolved model id.
      */
     async lookup(provider: string, model: string): Promise<ModelMetaData | undefined> {
+        const known = await this.lookupKnown(provider, model);
+        if (known?.contextLimit !== undefined || known?.outputLimit !== undefined) {
+            return known;
+        }
+        const listed = await this.lookupProviderList(provider, model);
+        if (listed === undefined) {
+            return known;
+        }
+        return {
+            npmPackage: known?.npmPackage,
+            apiEndpoint: known?.apiEndpoint,
+            toolCall: known?.toolCall ?? listed.toolCall,
+            reasoning: known?.reasoning ?? listed.reasoning,
+            contextLimit: listed.contextLimit,
+            outputLimit: listed.outputLimit,
+        };
+    }
+
+    /** Metadata from the models.dev catalogue, else from a plugin. */
+    private async lookupKnown(provider: string, model: string): Promise<ModelMetaData | undefined> {
         const catalogue = await this.ensureCatalogue();
         const providerEntry = catalogue[provider];
         const modelEntry = providerEntry?.models?.[model];

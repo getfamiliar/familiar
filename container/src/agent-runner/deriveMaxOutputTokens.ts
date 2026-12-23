@@ -16,13 +16,6 @@ import type { ModelMetaData } from "@getfamiliar/shared";
 export const DEFAULT_OUTPUT_FALLBACK_FRACTION = 0.7;
 
 /**
- * Last-resort output cap used only when no metadata is available at all
- * (neither `outputLimit` nor `contextLimit`). Conservative enough to be
- * accepted by essentially any model's API without a 400.
- */
-export const ABSOLUTE_DEFAULT_OUTPUT_TOKENS = 4096;
-
-/**
  * Clamp a configured fallback fraction into the only range that makes
  * sense: greater than 0 and at most 1. A value above 1 (e.g. someone
  * writing `70` instead of `0.70`) would otherwise ask for many times the
@@ -48,27 +41,28 @@ function clampFraction(fraction: number): number {
  *
  * Precedence: a declared `outputLimit` is the provider's own truth and
  * wins. Otherwise the ceiling is a fraction of the context window
- * (reserving the rest for the prompt). With no metadata at all, falls
- * back to {@link ABSOLUTE_DEFAULT_OUTPUT_TOKENS}.
+ * (reserving the rest for the prompt). With neither limit known there is
+ * no ceiling: a guess is either rejected by a small model or, as with a
+ * former default of 4096, eaten up by a reasoning model's thinking.
  *
  * @param meta The model's metadata, or `undefined` when the lookup
  *   couldn't complete.
  * @param fraction Fraction of `contextLimit` to use when `outputLimit` is
  *   absent. Defaults to {@link DEFAULT_OUTPUT_FALLBACK_FRACTION}; clamped
  *   into `(0, 1]` (see {@link clampFraction}).
- * @returns The model's output-token ceiling.
+ * @returns The model's output-token ceiling, or `undefined` when unknown.
  */
 export function resolveModelCeiling(
     meta: ModelMetaData | undefined,
     fraction: number = DEFAULT_OUTPUT_FALLBACK_FRACTION,
-): number {
+): number | undefined {
     if (meta?.outputLimit !== undefined) {
         return meta.outputLimit;
     }
     if (meta?.contextLimit !== undefined) {
         return Math.round(meta.contextLimit * clampFraction(fraction));
     }
-    return ABSOLUTE_DEFAULT_OUTPUT_TOKENS;
+    return undefined;
 }
 
 /**
@@ -79,7 +73,7 @@ export function resolveModelCeiling(
  * (tending to the useful max). A handler that declares a value keeps it,
  * but always clamped down to the ceiling so it can never ask for more
  * than the model / context allows (which would trigger an API 400 or a
- * silent cap).
+ * silent cap). With an unknown ceiling the declared value applies as it is.
  *
  * @param meta The model's metadata, or `undefined` when unavailable.
  * @param declared The handler's `maxOutputTokens`, or `undefined` when
@@ -87,13 +81,17 @@ export function resolveModelCeiling(
  * @param fraction Fraction of `contextLimit` to use when `outputLimit` is
  *   absent. Defaults to {@link DEFAULT_OUTPUT_FALLBACK_FRACTION}; clamped
  *   into `(0, 1]` (see {@link clampFraction}).
- * @returns The output-token cap to pass to the inference call.
+ * @returns The output-token cap to pass to the inference call, or
+ *   `undefined` to send none and leave it to the provider.
  */
 export function deriveMaxOutputTokens(
     meta: ModelMetaData | undefined,
     declared: number | undefined,
     fraction: number = DEFAULT_OUTPUT_FALLBACK_FRACTION,
-): number {
+): number | undefined {
     const ceiling = resolveModelCeiling(meta, fraction);
+    if (ceiling === undefined) {
+        return declared;
+    }
     return Math.min(declared ?? ceiling, ceiling);
 }

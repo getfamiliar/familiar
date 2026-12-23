@@ -38,6 +38,7 @@ import {
 } from "./deriveMaxOutputTokens.js";
 import { formatInferenceError } from "./formatInferenceError.js";
 import { mergeToolErrorsIntoResults } from "./mergeToolErrorsIntoResults.js";
+import { OutputLimitReachedError } from "./OutputLimitReachedError.js";
 import { RetryableModelException } from "./RetryableModelException.js";
 import { DEFAULT_MAX_STEPS_CEILING, DEFAULT_MAX_STEPS_PER_RUN, StepBudget } from "./StepBudget.js";
 import { StepLimitReachedError } from "./StepLimitReachedError.js";
@@ -408,6 +409,8 @@ export interface AgentRunnerContext {
  * - {@link AgentRunTimeoutError} — `ctx.signal` was aborted with a
  *   per-step timeout reason; the SDK's abort path translates to this
  *   typed exception so the Scheduler can settle with a clear message.
+ * - {@link OutputLimitReachedError} — the last answer was cut off at the
+ *   output-token limit.
  * - {@link StepLimitReachedError} — the tool loop hit its hard step
  *   budget (`maxSteps` / `DEFAULT_MAX_STEPS_PER_RUN`) before the model produced a final
  *   reply; the Scheduler settles `failed` with the message.
@@ -566,7 +569,8 @@ export class AgentRunner {
         // `maxOutputTokens` inherits the model's true output ceiling
         // (`outputLimit`, else a fraction of `contextLimit`); a declared
         // value is kept but clamped down to that ceiling so a handler
-        // can never ask for more than the model / context allows.
+        // can never ask for more than the model / context allows. With
+        // unknown limits no cap is sent unless the handler declares one.
         const fallbackFraction = outputFallbackFraction();
         const modelCeiling = resolveModelCeiling(modelMetaData, fallbackFraction);
         const effectiveMaxOutputTokens = deriveMaxOutputTokens(
@@ -581,10 +585,10 @@ export class AgentRunner {
                 outputLimit: modelMetaData?.outputLimit ?? null,
                 contextLimit: modelMetaData?.contextLimit ?? null,
                 fallbackFraction,
-                modelCeiling,
-                effectiveMaxOutputTokens,
+                modelCeiling: modelCeiling ?? null,
+                effectiveMaxOutputTokens: effectiveMaxOutputTokens ?? null,
             },
-            `output cap for ${modelLabel}: declared=${handler.header.maxOutputTokens ?? "?"} outputLimit=${modelMetaData?.outputLimit ?? "?"} contextLimit=${modelMetaData?.contextLimit ?? "?"} fraction=${fallbackFraction} ceiling=${modelCeiling} → effective=${effectiveMaxOutputTokens}`,
+            `output cap for ${modelLabel}: declared=${handler.header.maxOutputTokens ?? "?"} outputLimit=${modelMetaData?.outputLimit ?? "?"} contextLimit=${modelMetaData?.contextLimit ?? "?"} fraction=${fallbackFraction} ceiling=${modelCeiling ?? "unknown"} → effective=${effectiveMaxOutputTokens ?? "none (provider default)"}`,
         );
 
         // Tools only work if the model supports tool calls. Warn on every
@@ -822,6 +826,11 @@ export class AgentRunner {
         // settles `failed` instead of marking a truncated run `done`.
         if (result.finishReason === "tool-calls") {
             throw new StepLimitReachedError(result.steps.length, budget.current);
+        }
+
+        // Cut off at the output limit: incomplete at best, so not `done`.
+        if (result.finishReason === "length") {
+            throw new OutputLimitReachedError(result, effectiveMaxOutputTokens);
         }
 
         const finalText = synthesizeResultText(result);

@@ -47,6 +47,7 @@ import { PluginMcpService } from "../mcp/PluginMcpService.js";
 import { buildHostLanguageModel } from "../models/HostLanguageModels.js";
 import { inferenceKeyName, listInferenceProviderKeys } from "../models/InferenceKeys.js";
 import { ModelMetadataService } from "../models/ModelMetadataService.js";
+import { ProviderModelList } from "../models/ProviderModelList.js";
 import type { ResolvedProvider } from "../models/ProviderResolution.js";
 import { buildReflectionTools } from "../reflection/ReflectionTools.js";
 import { isConfigKeyOverlapping } from "../reload/ConfigDiff.js";
@@ -296,10 +297,15 @@ export class PluginHost {
         this.webUiRegistry = new WebUiRegistry();
         this.webMenuRegistry = new WebMenuRegistry();
         this.webPluginRegistry = new WebPluginRegistry();
+        const providerModelList = new ProviderModelList({
+            resolveProvider: (key) => this.resolveProvider(key),
+            log: log.child({ component: "model-metadata" }),
+        });
         this.modelMetadataService = new ModelMetadataService({
             tmpDir: boot.tmpDir,
             lookupPluginMeta: (provider, model) => this.lookupModelMetaData(provider, model),
             listPluginProviders: () => this.listModelProviders(),
+            lookupProviderList: (provider, model) => providerModelList.lookup(provider, model),
             log: log.child({ component: "model-metadata" }),
         });
     }

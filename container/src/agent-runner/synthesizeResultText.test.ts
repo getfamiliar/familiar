@@ -1,7 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import {
-    LENGTH_PREFIX,
     NO_PRECEDING_BODY,
     OTHER_PREFIX,
     STOP_PREFIX,
@@ -9,11 +8,10 @@ import {
     synthesizeResultText,
 } from "./synthesizeResultText.js";
 
-const TARGETED = ["other", "length", "stop"] as const;
+const TARGETED = ["other", "stop"] as const;
 
 const PREFIX_FOR: Record<(typeof TARGETED)[number], string> = {
     other: OTHER_PREFIX,
-    length: LENGTH_PREFIX,
     stop: STOP_PREFIX,
 };
 
@@ -38,29 +36,6 @@ describe("synthesizeResultText — passthrough", () => {
             );
             assert.equal(out, "");
         }
-    });
-});
-
-describe("synthesizeResultText — length always prefixes", () => {
-    it("length + non-empty result.text → prefix + result.text (truncation context)", () => {
-        const out = synthesizeResultText(
-            input({
-                text: "partial reply that got cut",
-                finishReason: "length",
-                steps: [{ text: "earlier step" }],
-            }),
-        );
-        assert.equal(out, `${LENGTH_PREFIX}\n\npartial reply that got cut`);
-    });
-
-    it("length + empty result.text → prefix + last step body (walk-back)", () => {
-        const out = synthesizeResultText(
-            input({
-                finishReason: "length",
-                steps: [{ text: "fallback from step" }],
-            }),
-        );
-        assert.equal(out, `${LENGTH_PREFIX}\n\nfallback from step`);
     });
 });
 
@@ -130,7 +105,7 @@ describe("synthesizeResultText — synthesis on targeted finishReasons", () => {
 
 describe("synthesizeResultText — prefix constants", () => {
     it("each prefix appears verbatim in its synthesized output", () => {
-        // Catches a typo in any of the three constants without
+        // Catches a typo in any of the constants without
         // duplicating the long strings inside this test file.
         for (const fr of TARGETED) {
             const out = synthesizeResultText(input({ finishReason: fr, steps: [{ text: "x" }] }));

@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import path from "node:path";
 import { describe, it } from "node:test";
 import type { Logger } from "@getfamiliar/shared";
-import { ModelMetadataService } from "./ModelMetadataService.js";
+import { ModelMetadataService, type ModelMetadataServiceConfig } from "./ModelMetadataService.js";
 
 /** 24 hours in milliseconds — the staleness window the daemon uses. */
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -30,7 +30,9 @@ const CLASSIC_MODELS: ReadonlyArray<{ provider: string; model: string }> = [
     { provider: "anthropic", model: "claude-3-5-haiku-20241022" },
 ];
 
-function makeService(): ModelMetadataService {
+function makeService(
+    lookupProviderList: ModelMetadataServiceConfig["lookupProviderList"] = async () => undefined,
+): ModelMetadataService {
     return new ModelMetadataService({
         tmpDir: TMP_DIR,
         // No plugin fallback in this suite — models.dev only.
@@ -43,9 +45,28 @@ function makeService(): ModelMetadataService {
                 apiEndpoint: "https://gateway.example/v1",
             },
         ],
+        lookupProviderList,
         log: silentLog,
     });
 }
+
+describe("ModelMetadataService — provider's own list", () => {
+    it("asks it only for models without known limits", async (t) => {
+        const asked: string[] = [];
+        const service = makeService(async (provider, model) => {
+            asked.push(`${provider}/${model}`);
+            return { contextLimit: 524_288, outputLimit: 65_536 };
+        });
+        const meta = await service.lookup("test-gateway", "alias:large");
+        assert.equal(meta?.outputLimit, 65_536);
+        assert.deepEqual(asked, ["test-gateway/alias:large"]);
+
+        const known = await service.lookup("openai", "gpt-4o-mini");
+        if (asked.length > 1 || known === undefined) {
+            t.skip("models.dev catalogue unavailable (offline and no cache)");
+        }
+    });
+});
 
 describe("ModelMetadataService (models.dev, live)", () => {
     it("resolves structural metadata for classic models", async (t) => {

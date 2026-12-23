@@ -1,7 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import {
-    ABSOLUTE_DEFAULT_OUTPUT_TOKENS,
     DEFAULT_OUTPUT_FALLBACK_FRACTION,
     deriveMaxOutputTokens,
     resolveModelCeiling,
@@ -38,12 +37,9 @@ describe("resolveModelCeiling", () => {
         assert.equal(resolveModelCeiling({ contextLimit: 10000 }, -0.5), 7000);
     });
 
-    it("falls back to the absolute default when no metadata is available", () => {
-        assert.equal(resolveModelCeiling(undefined), ABSOLUTE_DEFAULT_OUTPUT_TOKENS);
-    });
-
-    it("falls back to the absolute default when metadata carries neither limit", () => {
-        assert.equal(resolveModelCeiling({ toolCall: true }), ABSOLUTE_DEFAULT_OUTPUT_TOKENS);
+    it("knows no ceiling when neither limit is known", () => {
+        assert.equal(resolveModelCeiling(undefined), undefined);
+        assert.equal(resolveModelCeiling({ toolCall: true }), undefined);
     });
 
     it("exposes a 0.7 default fraction", () => {
@@ -52,6 +48,11 @@ describe("resolveModelCeiling", () => {
 });
 
 describe("deriveMaxOutputTokens", () => {
+    it("sends no cap for an unknown model, but keeps a declared one", () => {
+        assert.equal(deriveMaxOutputTokens(undefined, undefined), undefined);
+        assert.equal(deriveMaxOutputTokens(undefined, 50_000), 50_000);
+    });
+
     it("inherits the model ceiling when the handler declares nothing", () => {
         assert.equal(deriveMaxOutputTokens({ outputLimit: 8192 }, undefined), 8192);
     });
