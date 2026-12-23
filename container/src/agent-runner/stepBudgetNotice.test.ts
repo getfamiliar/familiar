@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import {
     buildStepBudgetNotice,
+    LAST_TURN_EXTENDABLE_NOTICE,
     LAST_TURN_NOTICE,
     STEP_BUDGET_WARNING_THRESHOLD,
 } from "./stepBudgetNotice.js";
@@ -54,5 +55,21 @@ describe("buildStepBudgetNotice — threshold arithmetic (small cap)", () => {
     it("defensively returns the last-turn notice if called past the cap", () => {
         assert.equal(buildStepBudgetNotice(MAX, MAX), LAST_TURN_NOTICE); // remaining = 0
         assert.equal(buildStepBudgetNotice(MAX + 1, MAX), LAST_TURN_NOTICE); // remaining = -1
+    });
+});
+
+describe("buildStepBudgetNotice — budget that can still grow", () => {
+    it("names extend_step_budget in the countdown and the last step", () => {
+        assert.match(
+            buildStepBudgetNotice(12, 15, true) ?? "",
+            /3 steps left[\s\S]*extend_step_budget/,
+        );
+        assert.equal(buildStepBudgetNotice(14, 15, true), LAST_TURN_EXTENDABLE_NOTICE);
+        assert.equal(buildStepBudgetNotice(5, 15, true), null);
+    });
+
+    it("keeps the plain notices when the budget cannot grow", () => {
+        assert.doesNotMatch(buildStepBudgetNotice(12, 15, false) ?? "", /extend_step_budget/);
+        assert.equal(buildStepBudgetNotice(14, 15, false), LAST_TURN_NOTICE);
     });
 });

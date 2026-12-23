@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { matchesAnyGlob, resolveHandlerPath } from "@getfamiliar/shared";
 import { parse as parseYaml } from "yaml";
+import { DEFAULT_MAX_STEPS_PER_RUN } from "./agent-runner/StepBudget.js";
 import { PassedConfig } from "./utils/PassedConfig.js";
 
 /**
@@ -69,6 +70,14 @@ export interface HandlerFileHeader {
      * applies (`DEFAULT_MAX_STEPS_PER_RUN`).
      */
     readonly maxSteps?: number;
+    /**
+     * Hard ceiling the run's step budget may grow to through
+     * `extend_step_budget` (granted by the step-extension judge). Equal to
+     * `maxSteps` turns extensions off. When omitted, the runner's default
+     * of 60 applies (`DEFAULT_MAX_STEPS_CEILING`), raised to `maxSteps`
+     * when that is higher.
+     */
+    readonly maxStepsCeiling?: number;
     /**
      * When `true`, the agentrun's final `result_text` is also persisted
      * to the `chatmessages` table as an assistant message on the parent
@@ -390,6 +399,7 @@ function parseHandler(filePath: string, source: string): DeclaredFile {
         maxOutputTokens: optionalPositiveInteger(filePath, raw, "maxOutputTokens"),
         maxRetries: optionalNonNegativeInteger(filePath, raw, "maxRetries"),
         maxSteps: optionalPositiveInteger(filePath, raw, "maxSteps"),
+        maxStepsCeiling: optionalPositiveInteger(filePath, raw, "maxStepsCeiling"),
         outputChat: optionalBoolean(filePath, raw, "outputChat"),
         cron: optionalString(filePath, raw, "cron"),
         systemPrompt: optionalSystemPrompt(filePath, raw),
@@ -399,6 +409,7 @@ function parseHandler(filePath: string, source: string): DeclaredFile {
         isolated: optionalBoolean(filePath, raw, "isolated"),
     };
     assertIsolationRequirements(filePath, header);
+    assertStepCeiling(filePath, header);
 
     return { header, body };
 }
@@ -419,6 +430,7 @@ function mergeDefaults(
         maxOutputTokens: declared.maxOutputTokens ?? defaults.maxOutputTokens,
         maxRetries: declared.maxRetries ?? defaults.maxRetries,
         maxSteps: declared.maxSteps ?? defaults.maxSteps,
+        maxStepsCeiling: declared.maxStepsCeiling ?? defaults.maxStepsCeiling,
         outputChat: declared.outputChat ?? defaults.outputChat,
         cron: declared.cron ?? defaults.cron,
         systemPrompt: declared.systemPrompt ?? defaults.systemPrompt,
@@ -429,6 +441,25 @@ function mergeDefaults(
         // Never defaulted: isolation is a property of one handler file.
         isolated: declared.isolated,
     };
+}
+
+/**
+ * Refuse a `maxStepsCeiling` below the run's start budget.
+ *
+ * @param filePath Handler path (for the error).
+ * @param header The parsed header.
+ * @throws Error when the ceiling is lower than `maxSteps` (or its default).
+ */
+function assertStepCeiling(filePath: string, header: HandlerFileHeader): void {
+    if (header.maxStepsCeiling === undefined) {
+        return;
+    }
+    const start = header.maxSteps ?? DEFAULT_MAX_STEPS_PER_RUN;
+    if (header.maxStepsCeiling < start) {
+        throw new Error(
+            `${filePath}: maxStepsCeiling (${header.maxStepsCeiling}) must not be lower than maxSteps (${start})`,
+        );
+    }
 }
 
 /**

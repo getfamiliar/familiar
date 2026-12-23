@@ -22,6 +22,17 @@ export const STEP_BUDGET_WARNING_THRESHOLD = 3;
 export const LAST_TURN_NOTICE =
     "This is your last turn, you MUST produce the final output in this turn!";
 
+/** Hint on asking for more steps, appended to the countdown while the budget can grow. */
+const EXTEND_HINT =
+    "If the task genuinely needs more steps, call extend_step_budget now with a concrete reason (what is done, what exactly is left) — an independent judge decides.";
+
+/**
+ * Last-step notice while the budget can still grow: produce the final
+ * output, or ask for more steps in this very step.
+ */
+export const LAST_TURN_EXTENDABLE_NOTICE =
+    "This is your last step. Produce the final output now — or, only if the task genuinely needs more steps, call extend_step_budget in this step with a concrete reason.";
+
 /**
  * Build the per-step budget notice, or `null` when the agent still has
  * comfortable runway.
@@ -30,19 +41,28 @@ export const LAST_TURN_NOTICE =
  * about to run; `stepsRemaining = maxSteps - stepNumber` (e.g. `15` on
  * the first step of a 15-step cap, `1` on the last).
  *
+ * When the budget can still grow (`canExtend`), the notices name the
+ * `extend_step_budget` tool as the alternative to wrapping up.
+ *
  * @param stepNumber 0-indexed number of the step about to execute.
- * @param maxSteps The configured per-run step cap.
- * @returns The {@link LAST_TURN_NOTICE} on the last step, a countdown
- *   string when {@link STEP_BUDGET_WARNING_THRESHOLD} or fewer steps
- *   remain, otherwise `null`.
+ * @param maxSteps The run's current step limit.
+ * @param canExtend Whether the run may still ask for more steps.
+ * @returns The last-step notice on the last step, a countdown string
+ *   when {@link STEP_BUDGET_WARNING_THRESHOLD} or fewer steps remain,
+ *   otherwise `null`.
  */
-export function buildStepBudgetNotice(stepNumber: number, maxSteps: number): string | null {
+export function buildStepBudgetNotice(
+    stepNumber: number,
+    maxSteps: number,
+    canExtend = false,
+): string | null {
     const remaining = maxSteps - stepNumber;
     if (remaining <= 1) {
-        return LAST_TURN_NOTICE;
+        return canExtend ? LAST_TURN_EXTENDABLE_NOTICE : LAST_TURN_NOTICE;
     }
     if (remaining <= STEP_BUDGET_WARNING_THRESHOLD) {
-        return `You have only ${remaining} steps left before you will be stopped. Start wrapping up and prepare to produce your final output.`;
+        const countdown = `You have only ${remaining} steps left before you will be stopped. Start wrapping up and prepare to produce your final output.`;
+        return canExtend ? `${countdown} ${EXTEND_HINT}` : countdown;
     }
     return null;
 }

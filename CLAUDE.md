@@ -108,7 +108,7 @@ The topic is the handler's whole address — there is no separate handler basena
 ### Safety mechanisms
 
 - **Tree-depth limit on agentrun lineage.** The `parent_agentrun_id` chain has a maximum depth (default 3, configurable). Past that, the subagent tools refuse to spawn and the user is notified. Prevents runaway loops.
-- **Tool budget per agent invocation.** Each agentrun has a hard step limit (default 15, per handler via the `maxSteps` frontmatter field). Exceeding it terminates the run as `failed` and logs the failure. Protects against models that loop on weaker tool-calling adherence.
+- **Step budget per agent invocation.** Each agentrun starts with `maxSteps` steps (frontmatter, default 15). Near the end it may ask for more with the built-in `extend_step_budget({reason, steps})` (`container/src/tools/extendStepBudget.ts`): the run is parked like a `start_subagent` wait while an isolated judge run, the exact topic `system:step-extension` (`host/workspace-template/system/step-extension.md`), reads the run's whole transcript (every step with reasoning, text and tool calls, `renderJudgeTranscript` in `container/src/agent-runner/StepTranscript.ts`, written to a hidden scratch file) and answers `GRANT <n>` or `DENY` (`parseJudgeVerdict`, anything unclear denies). The tool refuses without a judge while more than 3 steps are left; a grant is capped at the request, the start budget and `maxStepsCeiling` (default 60; equal to `maxSteps` turns extensions off). `StepBudget` (`container/src/agent-runner/StepBudget.ts`) is the live limit `stopWhen`, the budget notice and `StepLimitReachedError` read. Running out terminates the run as `failed` and logs the failure. Protects against models that loop on weaker tool-calling adherence.
 
 ## Storage layers
 

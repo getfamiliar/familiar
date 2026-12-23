@@ -19,9 +19,15 @@ import {
     topicFromHandlerPath,
 } from "@getfamiliar/shared";
 import { asSchema, type Tool, type ToolSet } from "ai";
+import {
+    DEFAULT_MAX_STEPS_CEILING,
+    DEFAULT_MAX_STEPS_PER_RUN,
+    StepBudget,
+} from "../agent-runner/StepBudget.js";
 import type { ChatManager } from "../chat/ChatManager.js";
 import { buildBannerCreateTool, buildBannerListTool, buildBannerRemoveTool } from "./banners.js";
 import { buildBashTool } from "./bash.js";
+import { buildExtendStepBudgetTool } from "./extendStepBudget.js";
 import { buildFsTools, buildIsolatedFsReadTool, type RecordFileRead } from "./fs.js";
 import { buildGetScheduledSubagentsTool } from "./getScheduledSubagents.js";
 import { buildScheduleSubagentTool } from "./scheduleSubagent.js";
@@ -83,6 +89,7 @@ const FALLBACK_HEURISTIC_TOOL_CAP = 10;
 const CONTAINER_TOOL_GROUPS: Readonly<Record<string, readonly string[]>> = {
     send_chat: ["core"],
     start_subagent: ["core"],
+    extend_step_budget: ["core"],
     schedule_subagent: ["core"],
     unschedule_subagent: ["core"],
     get_scheduled_subagents: ["reflection"],
@@ -170,6 +177,11 @@ export interface ToolsFactoryContext {
      * `start_subagent`; `schedule_subagent` does not need it.
      */
     readonly waitForSubagent?: WaitForSubagent;
+    /**
+     * The run's live step budget; required (with `bus`, `parent` and
+     * `waitForSubagent`) to register `extend_step_budget`.
+     */
+    readonly stepBudget?: StepBudget;
     /**
      * MCP-derived tools, namespaced as `${id}_${toolName}` by the
      * {@link McpClientPool}. Resolved against the same `tools:` entries
@@ -533,6 +545,14 @@ export class ToolsFactory {
         const tools: ToolSet = {
             send_chat: buildSendChatTool(chat, "", ctx),
             start_subagent: buildStartSubagentTool(bus, parent, waitForSubagent, ctx, ""),
+            extend_step_budget: buildExtendStepBudgetTool({
+                bus,
+                parent,
+                waitForSubagent,
+                budget: new StepBudget(DEFAULT_MAX_STEPS_PER_RUN, DEFAULT_MAX_STEPS_CEILING),
+                ctx,
+                lineageOrigin: "",
+            }),
             schedule_subagent: buildScheduleSubagentTool(bus, scheduled, parent, "UTC", ctx, ""),
             unschedule_subagent: buildUnscheduleSubagentTool(scheduled, ctx),
             get_scheduled_subagents: buildGetScheduledSubagentsTool(scheduled, "UTC", ctx),
@@ -596,6 +616,17 @@ function buildSystemTools(
             toolRunContext,
             scope.originTopic,
         );
+        if (context.stepBudget) {
+            systemTools.extend_step_budget = buildExtendStepBudgetTool({
+                bus: context.bus,
+                parent: context.parent,
+                waitForSubagent: context.waitForSubagent,
+                budget: context.stepBudget,
+                ctx: toolRunContext,
+                lineageOrigin: scope.originTopic,
+                ...(context.log ? { log: context.log } : {}),
+            });
+        }
     }
     if (context.scheduledSubagentBus && context.parent && context.timezone) {
         if (context.bus) {

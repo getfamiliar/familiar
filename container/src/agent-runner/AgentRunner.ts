@@ -10,7 +10,7 @@ import {
     type NewInferenceEvent,
     type NewStepResult,
 } from "@getfamiliar/shared";
-import { isStepCount, type ModelMessage, ToolLoopAgent, type ToolSet } from "ai";
+import { type ModelMessage, ToolLoopAgent, type ToolSet } from "ai";
 import type { ChatManager } from "../chat/ChatManager.js";
 import { HandlerFile } from "../HandlerFile.js";
 import { limitModelConcurrency } from "../models/InferenceConcurrencyLimiter.js";
@@ -33,6 +33,7 @@ import {
 import { formatInferenceError } from "./formatInferenceError.js";
 import { mergeToolErrorsIntoResults } from "./mergeToolErrorsIntoResults.js";
 import { RetryableModelException } from "./RetryableModelException.js";
+import { DEFAULT_MAX_STEPS_CEILING, DEFAULT_MAX_STEPS_PER_RUN, StepBudget } from "./StepBudget.js";
 import { StepLimitReachedError } from "./StepLimitReachedError.js";
 import { buildStepMessages } from "./StepMessages.js";
 import { synthesizeResultText } from "./synthesizeResultText.js";
@@ -181,13 +182,6 @@ function selectLoggedSystemPrompt(parts: PromptParts): string | null {
     return [variant.system, variant.userHead].filter((s) => s.length > 0).join("\n\n");
 }
 
-/**
- * Default cap on the number of steps the agent loop may take per agentrun,
- * when the handler declares no `maxSteps`. Prevents runaway tool-call
- * loops with weak-tool-adherence models. The SDK's own default is 20.
- */
-const DEFAULT_MAX_STEPS_PER_RUN = 15;
-
 /** Max chars of an upstream error body to persist on `inference_events.error_excerpt`. */
 const INFERENCE_ERROR_EXCERPT_CHARS = 200;
 
@@ -248,6 +242,7 @@ export interface AgentRunnerContext {
         handlerPath: string,
         contextLimit: number | undefined,
         isolated: boolean,
+        stepBudget: StepBudget,
     ) => Promise<ToolSet>;
     /**
      * Suspend the current run until the named child agentrun (and
@@ -430,12 +425,19 @@ export class AgentRunner {
                 `agentrun preloads skills: ${preloadedSkills.map((skill) => skill.id).join(", ")}`,
             );
         }
+        // The run's step budget: `maxSteps` to start with, growing up to
+        // `maxStepsCeiling` through judged `extend_step_budget` calls.
+        const budget = new StepBudget(
+            handler.header.maxSteps ?? DEFAULT_MAX_STEPS_PER_RUN,
+            handler.header.maxStepsCeiling ?? DEFAULT_MAX_STEPS_CEILING,
+        );
         const tools = await ctx.buildTools(
             combineToolEntries(handler.header.tools, preloadedSkills),
             offloadTokenThreshold,
             handler.relativePath,
             modelMetaData?.contextLimit,
             handler.header.isolated === true,
+            budget,
         );
         const toolNames = Object.keys(tools);
         const toolList =
@@ -530,7 +532,6 @@ export class AgentRunner {
             log: ctx.log,
         });
 
-        const maxSteps = handler.header.maxSteps ?? DEFAULT_MAX_STEPS_PER_RUN;
         const agent = new ToolLoopAgent<never, ToolSet>({
             model,
             tools,
@@ -541,14 +542,24 @@ export class AgentRunner {
             // throw + postpone/settle decision. Disable the SDK's own
             // retry loop so a multi-minute backoff doesn't park us.
             maxRetries: 0,
-            stopWhen: isStepCount(maxSteps),
+            // Reads the live limit, so a granted extension applies from
+            // the next step on.
+            stopWhen: ({ steps }) => steps.length >= budget.current,
             // Rebuilt from the untouched history every step (see
             // `buildStepMessages`): the context-managed messages plus the
             // repeated-call and step-budget notices stay ephemeral.
             prepareStep: async ({ stepNumber, initialMessages, responseMessages }) => ({
                 messages: await buildStepMessages(
                     { stepNumber, initialMessages, responseMessages },
-                    { contextManager, maxSteps, log: ctx.log },
+                    {
+                        contextManager,
+                        maxSteps: budget.current,
+                        canExtend: budget.hasRoomToExtend,
+                        onRepeatedCallNotice: (notice) => {
+                            budget.lastRepeatedCallNotice = notice;
+                        },
+                        log: ctx.log,
+                    },
                 ),
             }),
         });
@@ -655,7 +666,7 @@ export class AgentRunner {
                 messages,
                 abortSignal: ctx.signal,
                 onStepEnd: (step) =>
-                    this.recordStep(ctx, step as Parameters<AgentRunner["recordStep"]>[1]),
+                    this.recordStep(ctx, step as Parameters<AgentRunner["recordStep"]>[1], budget),
             });
         } catch (err) {
             // Timeout / shutdown classification. The Scheduler aborts
@@ -715,7 +726,7 @@ export class AgentRunner {
             outcome: "success",
         });
 
-        // Step-budget cut-off. `stopWhen: isStepCount(maxSteps)`
+        // Step-budget cut-off. `stopWhen` on the live budget
         // is a stop *condition*, not an error — the SDK resolves
         // normally when it fires. Since that is the loop's only stop
         // condition, an aggregate `tool-calls` finish reason means the
@@ -723,7 +734,7 @@ export class AgentRunner {
         // the cap. Surface it as a typed failure so the Scheduler
         // settles `failed` instead of marking a truncated run `done`.
         if (result.finishReason === "tool-calls") {
-            throw new StepLimitReachedError(result.steps.length, maxSteps);
+            throw new StepLimitReachedError(result.steps.length, budget.current);
         }
 
         const finalText = synthesizeResultText(result);
@@ -786,6 +797,7 @@ export class AgentRunner {
             readonly toolCalls: unknown;
             readonly toolResults: unknown;
         },
+        budget: StepBudget,
     ): Promise<void> {
         const isInconclusive =
             step.finishReason === "other" ||
@@ -809,6 +821,12 @@ export class AgentRunner {
             },
             "step finished",
         );
+        budget.recordStep({
+            reasoningText: step.reasoningText ?? null,
+            text: step.text || null,
+            toolCalls: step.toolCalls,
+            toolResults: persistedToolResults,
+        });
         await ctx.recordStep({
             agentRunId: ctx.row.id,
             eventId: ctx.row.eventId,

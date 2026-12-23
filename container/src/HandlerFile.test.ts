@@ -82,6 +82,18 @@ test("maxSteps reads a positive integer and stays unset when omitted", () => {
     }
 });
 
+test("maxStepsCeiling must not be lower than the start budget", () => {
+    delete process.env[CONFIG_VAR];
+    touch("mail/index.md", "---\nmaxSteps: 10\nmaxStepsCeiling: 40\n---\nbody\n");
+    assert.equal(HandlerFile.load("mail", { isExactTopic: true }).header.maxStepsCeiling, 40);
+
+    touch("mail/index.md", "---\nmaxSteps: 10\nmaxStepsCeiling: 8\n---\nbody\n");
+    assert.throws(() => HandlerFile.load("mail", { isExactTopic: true }), /maxStepsCeiling \(8\)/);
+
+    touch("mail/index.md", "---\nmaxStepsCeiling: 12\n---\nbody\n");
+    assert.throws(() => HandlerFile.load("mail", { isExactTopic: true }), /maxSteps \(15\)/);
+});
+
 test("systemPrompt accepts default, none and a workspace .md path", () => {
     delete process.env[CONFIG_VAR];
     for (const value of ["default", "none", "prompts/minimal.md"]) {

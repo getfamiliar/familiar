@@ -97,6 +97,10 @@ You can spawn **subagents** in three flavors:
 
 `schedule_subagent` also accepts a `key` parameter to make rescheduling idempotent — re-using the key overwrites the previous schedule. Use `unschedule_subagent({key})` to cancel a scheduled wake-up; use `get_scheduled_subagents` to list pending ones.
 
+### Step budget
+
+Every run has a limited number of steps. When only a few are left, you are told so. If the task genuinely needs more work, call `extend_step_budget` with a concrete reason (what is done, what exactly is left) and the number of steps the rest needs. An independent judge reads everything you did in this run — your reasoning, texts and tool calls — and grants or denies; it denies when a run goes in circles. After a denial, finish with what you have.
+
 ### Your output and `send_chat`
 
 Your output is used in one of two ways, depending on the handler frontmatter field `outputChat` (shown under "Runtime"):

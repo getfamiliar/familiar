@@ -17,8 +17,12 @@ export interface StepMessagesInput {
 export interface StepMessagesDeps {
     /** The run's context-window manager. */
     readonly contextManager: Pick<ContextManager, "prepare" | "buildRepeatedCallNotice">;
-    /** The per-run step cap. */
+    /** The run's current step limit. */
     readonly maxSteps: number;
+    /** Whether the run may still ask for more steps (`extend_step_budget`). */
+    readonly canExtend?: boolean;
+    /** Receives each step's repeated-call notice (evidence for the step-extension judge). */
+    readonly onRepeatedCallNotice?: (notice: string | null) => void;
     /** Per-run logger. */
     readonly log: Logger;
 }
@@ -48,7 +52,12 @@ export async function buildStepMessages(
     // Appended after context management so the sliding window can never
     // evict them.
     const repeatedCallNotice = deps.contextManager.buildRepeatedCallNotice(history);
-    const budgetNotice = buildStepBudgetNotice(input.stepNumber, deps.maxSteps);
+    deps.onRepeatedCallNotice?.(repeatedCallNotice);
+    const budgetNotice = buildStepBudgetNotice(
+        input.stepNumber,
+        deps.maxSteps,
+        deps.canExtend === true,
+    );
     const notices = [repeatedCallNotice, budgetNotice].filter(
         (notice): notice is string => notice !== null,
     );

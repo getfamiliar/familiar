@@ -1,11 +1,12 @@
 NEXT:
 
-* Web Browsing im Browser
 * OAuth Support 
 
 * Watchlist für Dinge wie Book Releases
 
 * Whatsapp Single Mode
+
+* Whatsapp Family Mode - andere Leute, mit denen man reden kann, mit eigenen Skripten
 
 * Mail: Lass ihn alle ausgehenden Mails verarbeiten und im Original speichern, mit limit.
 
@@ -47,27 +48,11 @@ Neues CLI Tool: `logs`
 
 ### Later features with external deps
 
-* Firecrawl for web crawling and browsing automation (see firecrawl.dev)
 * VOICE ASSISTANT:
   - Use Picovoice.ai components:
     - Porcupine for local wakeword detection
     - Eagle for speaker recognition
-- Spotify MCP based on https://github.com/aome510/spotify-player
 - Give the agent their own android smartphone device via https://winedroid.soham.sh/ (when the project is more mature)
-
-
-### Browser Automatisation
-
-- Browser Automatisierungen sind ein komplexes Feld. Läuft wie folgt: 
-  * Wir integrieren einen roll-your-own Chromium Docker Container (am wahrscheinlichsten linuxserver/chromium) und legen die debugging ports raus (--remote-debugging-port=9222 --remote-debugging-address=0.0.0.0 --no-sandbox).
-  * Wir integrieren `Stagehand` als Library in einem Plugin. Es integriert sich optimal mit unserem Vercel AI SDK Universum. Das Plugin bietet dann:
-    * Aufzeichnen von Workflows auf dem Host per CLI über eine komfortablen Chat - "Gehe dort hin", "Gehe hier hin", vielleicht sogar mit gepipeten Screenshots.
-    * Speichern von Credentials unterwegs: Username, Passwort, 2FA Seeds (wie speichern wir die sicher?)
-    * Am Ende hat man einen Workflow, im idealfall self-healing, den wir unter einem namen abspeichern, bspw. "get-amazon-shopping-list". Der kann vom Agent im Container per Tool `browser_run_workflow` mit dem Namen aufgerufen werden, die Credentials werden automatisch eingespeist, und der Workflow läuft im externen Chromium Docker Container.
-    * Der Agent liefert dann in Markdown die Ergebnisse zurück.
-- Recording über das Webinterface, Steuerung per Chat, Streaming von Screenshots aus dem Container.
-
-Similar approach: https://github.com/Pomerado/pomerado
 
 ## Workspace Linter
 
@@ -104,6 +89,32 @@ plugins:
 - Define default model aliases (fast, default, smart, vision) and add them to the config.yml.
 
 Important: many services need a restart after login (whatsapp, o365, ...). Request that?
+
+# Data Sources
+
+E-Mail
+
+* IMAP
+* Gmail + Google Workspace
+* - MS365
+
+Kalender
+
+* Google
+* - MS365
+* CalDAV 
+
+Chat
+
+* Slack
+* MS Teams
+* Discord
+* Telegram
+* Whatsapp
+
+Other
+* RSS Feeds
+
 
 ## Marketing Speak
 

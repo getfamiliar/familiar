@@ -1050,6 +1050,7 @@ export class AgentrunScheduler {
                 handlerPath,
                 contextLimit,
                 isolated,
+                stepBudget,
             ) => {
                 const toolRunContext = buildContainerToolRunContext(
                     row.eventId,
@@ -1084,6 +1085,7 @@ export class AgentrunScheduler {
                     timezone,
                     parent: row,
                     waitForSubagent,
+                    stepBudget,
                     mcpTools: mcpPool.tools(),
                     mcpKeysById: mcpPool.mcpKeysById(),
                     mcpLevelsByKey: mcpPool.mcpLevelsByKey(),
