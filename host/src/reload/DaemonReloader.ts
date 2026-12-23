@@ -1,13 +1,19 @@
 import { readFileSync } from "node:fs";
-import type { Logger } from "@getfamiliar/shared";
+import type { Logger, ModelProviderDescriptor, PluginManifest } from "@getfamiliar/shared";
 import { parse } from "yaml";
 import { lintMcpConfigFile } from "../mcp/McpConfigLoader.js";
 import type { McpGateway } from "../mcp/McpGateway.js";
 import type { McpDiff, McpRegistry } from "../mcp/McpRegistry.js";
 import { mcpIdOfSecret } from "../mcp/McpSecrets.js";
-import { defaultProviderError } from "../models/InferenceKeys.js";
+import { defaultProviderError, inferenceKeyName } from "../models/InferenceKeys.js";
 import { validateConfiguredProviders } from "../models/ProviderResolution.js";
 import type { PluginHost, PluginReloadReport } from "../plugins/PluginHost.js";
+import type {
+    PluginNotLoaded,
+    PluginPackages,
+    PluginRestartReason,
+    PluginSetChange,
+} from "../plugins/PluginPackages.js";
 import type { PluginToolsRegistry } from "../plugins/ToolsRegistry.js";
 import { lintStorageStatic } from "../storage/StorageConfig.js";
 import { lintConfigFile } from "../utils/ConfigLinter.js";
@@ -26,7 +32,6 @@ export const RESTART_ONLY_CONFIG_KEYS: readonly string[] = [
     "core.postgresPassword",
     "core.writablePaths",
     "core.logRetentionDays",
-    "core.plugins",
     "python.packages",
     "secrets.unlock",
     "secrets.provider",
@@ -42,6 +47,13 @@ export interface DaemonReloaderDeps {
     readonly config: HostConfigService;
     /** Plugin lifecycle owner (plugin restarts, provider metadata, storage). */
     readonly pluginHost: PluginHost;
+    /** Compares the loaded plugin packages with `core.plugins`. */
+    readonly pluginPackages: Pick<PluginPackages, "planChange">;
+    /**
+     * Bring the workspace files of a newly added plugin into the workspace.
+     * Returns a warning for the report, or `null`.
+     */
+    readonly syncPluginWorkspace: (pluginId: string) => Promise<string | null>;
     /** Plugin tools registry, for MCP-id vs plugin-id clash checks. */
     readonly toolsRegistry: PluginToolsRegistry;
     /** Parsed `mcp.yml`. */
@@ -67,6 +79,16 @@ export interface DaemonReloaderDeps {
     readonly log: Logger;
 }
 
+/** What a reload did to the plugins. */
+export interface PluginSetReport extends PluginReloadReport {
+    /** Plugins newly listed in `core.plugins`, loaded and started. */
+    readonly added: readonly string[];
+    /** Plugins no longer listed in `core.plugins`, stopped and removed. */
+    readonly removed: readonly string[];
+    /** Listed packages that could not be loaded. */
+    readonly notLoaded: readonly PluginNotLoaded[];
+}
+
 /** Outcome of one {@link DaemonReloader.reload}. */
 export interface ReloadReport {
     /**
@@ -82,15 +104,30 @@ export interface ReloadReport {
     readonly restartRequiredKeys: readonly string[];
     /** What the `mcp.yml` reload changed. */
     readonly mcp: McpDiff;
-    /** Plugin restarts triggered by the config change. */
-    readonly plugins: PluginReloadReport;
+    /** Plugins added, removed and restarted. */
+    readonly plugins: PluginSetReport;
 }
 
 /** An empty MCP diff. */
 const NO_MCP_CHANGES: McpDiff = { added: [], removed: [], changed: [] };
 
 /** An empty plugin report. */
-const NO_PLUGIN_CHANGES: PluginReloadReport = { restarted: [], failed: [], needsDaemonRestart: [] };
+const NO_PLUGIN_CHANGES: PluginSetReport = {
+    added: [],
+    removed: [],
+    restarted: [],
+    failed: [],
+    needsDaemonRestart: [],
+    notLoaded: [],
+};
+
+/** Plan of a reload that leaves the plugin set alone. */
+const NO_PLUGIN_SET_CHANGE: PluginSetChange = {
+    added: [],
+    removed: [],
+    needsDaemonRestart: [],
+    notLoaded: [],
+};
 
 /**
  * Applies edits of `config/config.yml` and `config/mcp.yml` to the running
@@ -99,14 +136,16 @@ const NO_PLUGIN_CHANGES: PluginReloadReport = { restarted: [], failed: [], needs
  * reload`), never by a file watcher, so a half-edited file is never applied.
  *
  * A reload first validates both files completely (structure, provider
- * resolution, MCP ids) and aborts without touching anything when that
- * fails. Then it commits:
+ * resolution, MCP ids) against the plugins `core.plugins` asks for —
+ * newly listed packages are imported for that — and aborts without
+ * applying anything when that fails. Then it commits:
  *
  * 1. swaps the config state (restart-only keys stay pinned) — every
  *    per-use reader (mail / calendar safety, storage, chat compaction, …)
  *    sees the new values from here on;
- * 2. rebuilds the reverse proxy's provider table;
- * 3. restarts the plugins whose config group changed;
+ * 2. removes and adds plugins (the new ones' workspace files included) and
+ *    rebuilds the reverse proxy's provider table;
+ * 3. starts the added plugins and restarts those whose config group changed;
  * 4. applies the `mcp.yml` diff to the gateway and drops stale plugin
  *    MCP sessions;
  * 5. publishes the rebuilt container config (applies from the next
@@ -142,7 +181,11 @@ export class DaemonReloader {
     /** Worker for {@link reload}; runs with the queue held. */
     private async reloadNow(changedSecrets: readonly string[]): Promise<ReloadReport> {
         const { deps } = this;
-        const errors = await this.validate();
+        const configLint = lintConfigFile(deps.configFile);
+        const change = configLint.ok
+            ? await deps.pluginPackages.planChange()
+            : NO_PLUGIN_SET_CHANGE;
+        const errors = await this.validate(configLint, change);
         if (errors.length > 0) {
             deps.log.warn(
                 `config reload aborted, nothing applied: ${errors.length} error(s): ${errors.join("; ")}`,
@@ -165,14 +208,62 @@ export class DaemonReloader {
         );
         const appliedKeys = changedKeys.filter((key) => !restartRequiredKeys.includes(key));
 
+        const added = change.added.map((plugin) => plugin.id);
+        const removed: string[] = [];
+        const failed: PluginReloadReport["failed"][number][] = [];
+        const needsDaemonRestart: PluginRestartReason[] = [...change.needsDaemonRestart];
+        for (const plugin of change.removed) {
+            await this.step(`removing plugin "${plugin.id}"`, warnings, async () => {
+                const restartReason = await deps.pluginHost.removePlugin(plugin.id);
+                if (restartReason === null) {
+                    removed.push(plugin.id);
+                } else {
+                    needsDaemonRestart.push(restartReason);
+                }
+            });
+        }
+        if (change.added.length > 0) {
+            await this.step("new plugins", warnings, () =>
+                deps.pluginHost.addPlugins(change.added),
+            );
+        }
+        // Before the plugins start: they may expect their files.
+        for (const id of added) {
+            await this.step(`workspace files of plugin "${id}"`, warnings, async () => {
+                const warning = await deps.syncPluginWorkspace(id);
+                if (warning !== null) {
+                    warnings.push(warning);
+                }
+            });
+        }
+
         await this.step("inference providers", warnings, () => deps.applyInference());
         if (appliedKeys.some((key) => isConfigKeyOverlapping(key, "storage"))) {
             deps.pluginHost.storage.resetCaches();
         }
-        let plugins = NO_PLUGIN_CHANGES;
+        if (added.length > 0) {
+            await this.step("starting new plugins", warnings, async () => {
+                failed.push(...(await deps.pluginHost.startAddedPlugins()).failed);
+            });
+        }
+        let restarted: readonly string[] = [];
         await this.step("plugin restarts", warnings, async () => {
-            plugins = await deps.pluginHost.reloadPluginsForChanges(appliedKeys, changedSecrets);
+            const report = await deps.pluginHost.reloadPluginsForChanges(
+                appliedKeys,
+                changedSecrets,
+            );
+            restarted = report.restarted;
+            failed.push(...report.failed);
+            needsDaemonRestart.push(...report.needsDaemonRestart);
         });
+        const plugins: PluginSetReport = {
+            added: added.filter((id) => !failed.some((failure) => failure.pluginId === id)),
+            removed,
+            restarted,
+            failed,
+            needsDaemonRestart,
+            notLoaded: change.notLoaded,
+        };
         let mcp = NO_MCP_CHANGES;
         await this.step("mcp.yml", warnings, async () => {
             mcp = withSecretChangedMcps(
@@ -194,7 +285,7 @@ export class DaemonReloader {
 
         deps.log.info(
             `config reloaded: applied [${appliedKeys.join(", ")}], restart required [${restartRequiredKeys.join(", ")}], ` +
-                `plugins restarted [${plugins.restarted.join(", ")}], mcp added [${mcp.added.join(", ")}] removed [${mcp.removed.join(", ")}] changed [${mcp.changed.join(", ")}]`,
+                `plugins added [${plugins.added.join(", ")}] removed [${plugins.removed.join(", ")}] restarted [${plugins.restarted.join(", ")}], mcp added [${mcp.added.join(", ")}] removed [${mcp.removed.join(", ")}] changed [${mcp.changed.join(", ")}]`,
         );
         return { errors: [], warnings, appliedKeys, restartRequiredKeys, mcp, plugins };
     }
@@ -225,19 +316,32 @@ export class DaemonReloader {
     /**
      * Validate both files without applying anything.
      *
+     * @param lint Lint result of `config.yml`.
+     * @param change Planned plugin change; checks run against the set it leads to.
      * @returns Error messages; empty when the reload may proceed.
      */
-    private async validate(): Promise<string[]> {
+    private async validate(
+        lint: ReturnType<typeof lintConfigFile>,
+        change: PluginSetChange,
+    ): Promise<string[]> {
         const { deps } = this;
         const errors: string[] = [];
-        const lint = lintConfigFile(deps.configFile);
         errors.push(...lint.errors.map((e) => `config.yml: ${e}`));
         if (lint.ok) {
             const tree = readConfigTree(deps.configFile);
             const providerKeys = await deps.pluginHost.listInferenceProviders();
+            const futureProviders = deps.pluginHost.listModelProviders([
+                ...deps.pluginHost.activePlugins.filter(
+                    (plugin) => !change.removed.some((removed) => removed.id === plugin.id),
+                ),
+                ...change.added,
+            ]);
             const providerErrors = await validateConfiguredProviders(providerKeys, (key) =>
-                deps.pluginHost.modelMetadata.lookupProvider(key),
+                deps.pluginHost.modelMetadata.lookupProvider(key, futureProviders),
             );
+            for (const plugin of change.removed) {
+                errors.push(...this.findUsesOfPlugin(plugin, providerKeys, futureProviders, tree));
+            }
             const defaultProvider = readPath(tree, "inference.defaultProvider");
             const defaultProblem =
                 typeof defaultProvider === "string"
@@ -255,9 +359,52 @@ export class DaemonReloader {
         if (mcpLint.ok) {
             const preview = deps.mcpRegistry.previewReload();
             for (const id of preview.added) {
-                if (deps.toolsRegistry.hasPlugin(id)) {
+                const isNewPlugin = change.added.some(
+                    (plugin) => plugin.id === id && plugin.host?.tools !== undefined,
+                );
+                if (deps.toolsRegistry.hasPlugin(id) || isNewPlugin) {
                     errors.push(
                         `mcp.yml: MCP id "${id}" collides with the plugin "${id}" that contributes tools — "tools: ${id}" would be ambiguous; rename the MCP`,
+                    );
+                }
+            }
+        }
+        return errors;
+    }
+
+    /**
+     * What still needs a plugin that is about to be removed. Without this
+     * check the daemon would refuse its next start.
+     *
+     * @param plugin The plugin to remove.
+     * @param providerKeys Inference providers with a stored key.
+     * @param futureProviders Provider descriptors left after the removal.
+     * @param tree Parsed `config.yml`.
+     * @returns Error messages; empty when nothing uses it.
+     */
+    private findUsesOfPlugin(
+        plugin: PluginManifest,
+        providerKeys: readonly string[],
+        futureProviders: readonly ModelProviderDescriptor[],
+        tree: Record<string, unknown>,
+    ): string[] {
+        const errors = this.deps.pluginHost
+            .listModelProviders([plugin])
+            .filter(
+                ({ key }) =>
+                    providerKeys.includes(key) &&
+                    !futureProviders.some((provider) => provider.key === key),
+            )
+            .map(
+                ({ key }) =>
+                    `plugin "${plugin.id}" can't be removed: it provides the inference provider "${key}", which has an API key — run \`familiar secrets delete ${inferenceKeyName(key)}\` first`,
+            );
+        const mounts = readPath(tree, "storage.mounts");
+        if (mounts !== null && typeof mounts === "object") {
+            for (const [alias, mount] of Object.entries(mounts)) {
+                if ((mount as { plugin?: unknown } | null)?.plugin === plugin.id) {
+                    errors.push(
+                        `plugin "${plugin.id}" can't be removed: the storage mount "${alias}" uses it — run \`familiar storage remove ${alias}\` first`,
                     );
                 }
             }
@@ -307,14 +454,21 @@ export function renderReloadReport(report: ReloadReport): string {
             `- **Daemon restart required for:** ${list(report.restartRequiredKeys)} (old values stay in effect until then)`,
         );
     }
+    if (report.plugins.added.length > 0) {
+        lines.push(`- **Plugins added:** ${list(report.plugins.added)}`);
+    }
+    if (report.plugins.removed.length > 0) {
+        lines.push(`- **Plugins removed:** ${list(report.plugins.removed)}`);
+    }
     lines.push(`- **Plugins restarted:** ${list(report.plugins.restarted)}`);
     for (const failure of report.plugins.failed) {
         lines.push(`- **Plugin \`${failure.pluginId}\` failed:** ${failure.message}`);
     }
-    if (report.plugins.needsDaemonRestart.length > 0) {
-        lines.push(
-            `- **Plugins without a stop hook (daemon restart required):** ${list(report.plugins.needsDaemonRestart)}`,
-        );
+    for (const { packageName, message } of report.plugins.notLoaded) {
+        lines.push(`- **Plugin package \`${packageName}\` not loaded:** ${message}`);
+    }
+    for (const { pluginId, reason } of report.plugins.needsDaemonRestart) {
+        lines.push(`- **Daemon restart required for plugin \`${pluginId}\`:** ${reason}`);
     }
     lines.push(
         `- **MCPs:** added ${list(report.mcp.added)}, removed ${list(report.mcp.removed)}, changed ${list(report.mcp.changed)}`,

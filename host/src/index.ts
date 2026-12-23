@@ -90,7 +90,7 @@ async function main(): Promise<void> {
     if (needsHome) {
         requireHomeDir(boot);
     }
-    const plugins = await loadPlugins(boot, cliLogger);
+    const plugins = (await loadPlugins(boot, cliLogger)).map((loaded) => loaded.manifest);
     const pluginHost = new PluginHost(boot, cliLogger, plugins);
     const root = defineCommand({
         meta: {

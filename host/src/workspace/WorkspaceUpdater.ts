@@ -136,15 +136,21 @@ export class WorkspaceUpdater {
     }
 
     /**
-     * Daemon-start sync: snapshot the workspace in git, apply every
+     * Sync at daemon start, or of one plugin added to the running daemon: snapshot the workspace in git, apply every
      * decision that needs no judgment, commit it, and report what is left.
      * When git fails, seeding and base bookkeeping still run but nothing is
      * overwritten or removed (there would be no undo).
      *
      * @param version Host version, quoted in the commit message.
+     * @param options.onlySource Limit the sync to files and notes of this
+     *   source; items of other sources are neither applied nor reported.
      * @returns What was applied and what is pending.
      */
-    async sync(version: string): Promise<SyncReport> {
+    async sync(
+        version: string,
+        options: { readonly onlySource?: string } = {},
+    ): Promise<SyncReport> {
+        const { onlySource } = options;
         let snapshotCommit: string | null = null;
         let gitError: string | null = null;
         if (this.options.git !== null) {
@@ -165,6 +171,10 @@ export class WorkspaceUpdater {
         const applied: AppliedChange[] = [];
         const pending: PendingFile[] = [];
         for (const [relativePath, verdict] of this.classify(store, reference, sources)) {
+            const source = reference.get(relativePath)?.source ?? store.get(relativePath)?.source;
+            if (onlySource !== undefined && source !== onlySource) {
+                continue;
+            }
             switch (verdict.type) {
                 case "none":
                     break;
@@ -193,14 +203,15 @@ export class WorkspaceUpdater {
             }
         }
         const notes = listUpdateNotes(sources);
-        if (store.isFirstRun) {
-            // A fresh install (or the first run of this feature) starts from
-            // the current templates: historic notes describe migrations of
-            // older states and must not run.
-            for (const note of notes) {
+        // A fresh install or a newly added plugin starts from the current
+        // templates: historic notes describe migrations of older states and
+        // must not run.
+        for (const note of notes) {
+            if (!store.isSourceKnown(note.source)) {
                 store.markNoteDone(note.id);
             }
         }
+        store.rememberSources(sources.map((source) => source.id));
         store.save();
 
         let updateCommit: string | null = null;
@@ -217,7 +228,11 @@ export class WorkspaceUpdater {
         return {
             applied,
             pending,
-            pendingNotes: notes.filter((note) => !store.isNoteDone(note.id)),
+            pendingNotes: notes.filter(
+                (note) =>
+                    !store.isNoteDone(note.id) &&
+                    (onlySource === undefined || note.source === onlySource),
+            ),
             snapshotCommit,
             updateCommit,
             gitError,
@@ -239,9 +254,9 @@ export class WorkspaceUpdater {
                 pending.push(verdict.pending);
             }
         }
-        const pendingNotes = store.isFirstRun
-            ? []
-            : listUpdateNotes(sources).filter((note) => !store.isNoteDone(note.id));
+        const pendingNotes = listUpdateNotes(sources).filter(
+            (note) => store.isSourceKnown(note.source) && !store.isNoteDone(note.id),
+        );
         return { pending, pendingNotes };
     }
 

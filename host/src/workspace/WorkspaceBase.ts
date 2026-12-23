@@ -8,6 +8,11 @@ interface WorkspaceBaseState {
     readonly files: Record<string, { readonly source: string }>;
     /** Update-note id → ISO timestamp it was recorded as done. */
     readonly notesDone: Record<string, string>;
+    /**
+     * Every source ever synced. Absent in state written before this field
+     * existed; all sources then count as known.
+     */
+    knownSources?: readonly string[];
 }
 
 /** One recorded base: the template version a workspace file was last synced to. */
@@ -65,6 +70,7 @@ export class WorkspaceBaseStore {
             version: 1,
             files: { ...parsed.files },
             notesDone: { ...(parsed.notesDone ?? {}) },
+            ...(Array.isArray(parsed.knownSources) ? { knownSources: parsed.knownSources } : {}),
         };
     }
 
@@ -137,6 +143,31 @@ export class WorkspaceBaseStore {
      */
     markNoteDone(noteId: string, doneAt: Date = new Date()): void {
         this.state.notesDone[noteId] = doneAt.toISOString();
+    }
+
+    /**
+     * Whether a source took part in an earlier sync. The update notes of a
+     * source seen for the first time describe migrations of older states
+     * this workspace never had.
+     *
+     * @param sourceId `core` or the plugin id.
+     * @returns `false` for a source new to this workspace.
+     */
+    isSourceKnown(sourceId: string): boolean {
+        if (this.isFirstRun) {
+            return false;
+        }
+        return this.state.knownSources?.includes(sourceId) ?? true;
+    }
+
+    /**
+     * Record sources as synced; sources recorded earlier stay known.
+     *
+     * @param sourceIds Ids of the loaded sources.
+     */
+    rememberSources(sourceIds: readonly string[]): void {
+        const known = new Set([...(this.state.knownSources ?? []), ...sourceIds]);
+        this.state.knownSources = [...known].sort();
     }
 
     /** Persist `state.json` atomically (write + rename). */

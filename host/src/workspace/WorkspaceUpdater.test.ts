@@ -223,6 +223,22 @@ describe("WorkspaceUpdater.sync", () => {
         assert.deepEqual(report.pending, []);
     });
 
+    it("limits a sync to one source", async () => {
+        put(coreDir, "core.md", "v1\n");
+        put(coreDir, "shared.md", "from core\n");
+        await updater(true).sync("1.0.0");
+        put(coreDir, "core.md", "v2\n");
+        put(pluginDir, "chat/demo.md", "demo\n");
+        put(pluginDir, "shared.md", "from demo\n");
+        const report = await updater(true).sync("1.0.0", { onlySource: "demo" });
+        assert.deepEqual(
+            report.applied.map((change) => change.path),
+            ["chat/demo.md"],
+        );
+        assert.equal(live("core.md"), "v1\n");
+        assert.equal(live("shared.md"), "from core\n");
+    });
+
     it("reports a template change to a file the user deleted", async () => {
         put(coreDir, "a.md", "v1\n");
         await updater().sync("1.0.0");
@@ -255,6 +271,42 @@ describe("update notes", () => {
             updater().markNoteDone("core/2026-02-01-new", "again"),
             WorkspaceUpdateError,
         );
+    });
+});
+
+describe("update notes of a plugin added later", () => {
+    const demoIds = (notes: readonly { id: string }[]) => notes.map((note) => note.id);
+    let demo: TemplateSource;
+
+    beforeEach(() => {
+        const updatesDir = path.join(root, "demo-updates");
+        put(updatesDir, "2026-01-01-old.md", "old\n");
+        demo = { id: "demo", templateDir: pluginDir, updatesDir };
+    });
+
+    it("counts its existing notes as done, later ones as open", async () => {
+        const core = sources.slice(0, 1);
+        sources = core;
+        await updater().sync("1.0.0");
+        sources = [...core, demo];
+        assert.deepEqual(updater().status().pendingNotes, []);
+        const added = await updater().sync("1.0.0", { onlySource: "demo" });
+        assert.deepEqual(added.pendingNotes, []);
+
+        // Removed, then installed again in a newer version: the new note counts.
+        sources = core;
+        await updater().sync("1.0.0");
+        put(path.join(root, "demo-updates"), "2026-02-01-new.md", "new\n");
+        sources = [...core, demo];
+        const again = await updater().sync("1.0.0", { onlySource: "demo" });
+        assert.deepEqual(demoIds(again.pendingNotes), ["demo/2026-02-01-new"]);
+    });
+
+    it("keeps open notes when the state has no list of known sources yet", async () => {
+        sources = [demo];
+        put(baseDir, "state.json", JSON.stringify({ version: 1, files: {}, notesDone: {} }));
+        const report = await updater().sync("1.0.0");
+        assert.deepEqual(demoIds(report.pendingNotes), ["demo/2026-01-01-old"]);
     });
 });
 

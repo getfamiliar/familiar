@@ -200,9 +200,12 @@ export class ModelMetadataService {
      * `undefined` when neither source knows the provider.
      *
      * @param key Provider key as used under `inference.apiKeys.<key>`.
+     * @param pluginProviders Plugin descriptors to consult; those of the
+     *   active plugins by default.
      */
     async lookupProvider(
         key: string,
+        pluginProviders?: readonly ModelProviderDescriptor[],
     ): Promise<{ npmPackage?: string; apiEndpoint?: string } | undefined> {
         const catalogue = await this.ensureCatalogue();
         const providerEntry = catalogue[key];
@@ -212,7 +215,9 @@ export class ModelMetadataService {
                 apiEndpoint: asString(providerEntry.api),
             };
         }
-        const descriptor = this.listPluginProviders().find((d) => d.key === key);
+        const descriptor = (pluginProviders ?? this.listPluginProviders()).find(
+            (d) => d.key === key,
+        );
         if (descriptor !== undefined) {
             return { npmPackage: descriptor.npmPackage, apiEndpoint: descriptor.apiEndpoint };
         }

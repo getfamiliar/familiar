@@ -20,6 +20,7 @@
 - **Switch the default model, add an alias or a provider:** read `skills/configuration/models.md` (model refs, `@<level>` reasoning suffix, provider keys `inference/keys/<provider>` via `ask_secret`).
 - **Allow sending mail:** `config_set mail.allowSend true` (optionally `mail.recipientWhitelist` as a list). Ask before loosening safety settings.
 - **Enable a plugin:** most plugins switch on when their group has the required keys. Example Telegram: the bot token goes into the secret store as `telegram/bot-token` through `ask_secret` (or `familiar secrets set telegram/bot-token` in a terminal); you may set `telegram.authorizedUserId` (a number). After `config_reload` the report shows the plugin as restarted — or as failed, with the reason.
+- **Install or remove a plugin package:** you can't (`core.plugins` is refused, a plugin runs host-side code). Ask the user to run `familiar plugins add <package>` or `familiar plugins remove <package>` in a terminal or the web console; a running daemon applies it right away.
 - **Turn a plugin feature off:** e.g. `config_set ms365.mail.polling false`.
 - **Remove a setting so the default applies:** `config_unset <key>`.
 

@@ -56,12 +56,13 @@ The platform minimum (`core.postgresPassword`, `core.defaultChatChannel`, `infer
 1. **Validates everything first**: the `config.yml` lint, provider resolution for every provider with a key in the secret store (and a key for `inference.defaultProvider`), the `mcp.yml` lint, and MCP-id clashes with plugin tool groups. On any error nothing is applied; the daemon keeps running on the previous configuration and the report lists the errors.
 2. **Swaps the configuration.** Every host component that reads its value per use sees the new value immediately: mail / calendar safety, storage mounts and policy, `core.defaultChatChannel`, `avatar.name`, `core.timezone` (host side), chat compaction limits, the `llm-debug` retention, dev event gating.
 3. **Rebuilds the inference provider table** of the LLM reverse proxy (keys from the secret store, `inference.captureModelHttpRequestBodies`).
-4. **Restarts affected plugins**: every plugin whose own group changed (or one of its declared `restartOnConfigChange` keys) is stopped, its tools / providers / prompt contributions are unregistered, and it runs `prepare` → `start` → `tools` again. A plugin that was disabled at boot (e.g. missing token) starts this way once its config is fixed. A plugin that has background work but no `stop` hook cannot be restarted in place and is reported as "daemon restart required".
-5. **Applies the `mcp.yml` diff** — see [`docs/mcp.md`](mcp.md#reloading-mcpyml).
-6. **Restarts the webserver** when a `webserver.*` key changed (stop, then start with the new settings — or stay stopped when `enabled` is now off).
+4. **Loads and removes plugins** so they match `core.plugins`. A newly listed plugin is imported before the validation in step 1 (so a provider plugin counts there), gets its workspace files and starts like at daemon start. A plugin no longer listed is stopped and everything it registered is dropped. The validation refuses that while a stored inference key or a storage mount still needs the plugin. Bundled plugins are never removed. A listed package that can't be loaded is reported and skipped. Two cases need a daemon restart, and the report says so: another version of a plugin this daemon already loaded (node keeps loaded modules until the process ends), and removing a plugin that has background work but no `stop` hook. An open web UI tab shows new menu items after a page refresh.
+5. **Restarts affected plugins**: every plugin whose own group changed (or one of its declared `restartOnConfigChange` keys) is stopped, its tools / providers / prompt contributions are unregistered, and it runs `prepare` → `start` → `tools` again. A plugin that was disabled at boot (e.g. missing token) starts this way once its config is fixed. A plugin that has background work but no `stop` hook cannot be restarted in place and is reported as "daemon restart required".
+6. **Applies the `mcp.yml` diff** — see [`docs/mcp.md`](mcp.md#reloading-mcpyml).
+7. **Restarts the webserver** when a `webserver.*` key changed (stop, then start with the new settings — or stay stopped when `enabled` is now off).
 
 `familiar secrets set|delete` triggers the same reload with the changed secret names: the provider table is rebuilt, a changed `webserver/trusted-proxies/*` restarts the webserver, a changed `mcp/<id>/*` rebuilds that MCP server, and plugins whose manifest declares the name restart.
-7. **Publishes the agent settings.** The container fetches its passed config from the bastion at the start of every agentrun, so `inference.defaultModel`, `inference.aliases`, `inference.maxRetries`, the model call limits (`inference.firstTokenTimeout`, `inference.streamIdleTimeout`, `inference.requestTimeout`), `inference.concurrency`, `core.maxConcurrentAgentruns`, `core.agentStepTimeout`, `core.timezone`, the tool knobs and the debug captures apply from the next run on. Runs in progress keep their snapshot.
+8. **Publishes the agent settings.** The container fetches its passed config from the bastion at the start of every agentrun, so `inference.defaultModel`, `inference.aliases`, `inference.maxRetries`, the model call limits (`inference.firstTokenTimeout`, `inference.streamIdleTimeout`, `inference.requestTimeout`), `inference.concurrency`, `core.maxConcurrentAgentruns`, `core.agentStepTimeout`, `core.timezone`, the tool knobs and the debug captures apply from the next run on. Runs in progress keep their snapshot.
 
 ### Restart-only keys
 
@@ -72,7 +73,6 @@ These keys are baked in at daemon start. A reload reports a change to them as "d
 | `core.postgresPassword` | Bound into the running postgres container and connections. |
 | `core.writablePaths` | Applied by the agent container's root entrypoint (file permissions). |
 | `core.logRetentionDays` | Bound into the open log streams. |
-| `core.plugins` | The plugin set is loaded once at daemon start. |
 | `python.packages` | Baked into the agent image. |
 | `secrets.unlock`, `secrets.provider` | Decide how the daemon obtains the data key at start. Changing the mode also needs `familiar secrets rewrap` (see [`docs/secrets.md`](secrets.md)). |
 

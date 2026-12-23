@@ -120,7 +120,7 @@ The current split:
 
 ### `core.plugins`
 
-A list of package specifiers in `config/config.yml`. Changes take effect on the next daemon start (`familiar config reload` reports them as "daemon restart required"); the agent's config tools refuse to change the list.
+A list of package specifiers in `config/config.yml`. `familiar plugins add|remove` applies a change to a running daemon right away; after editing the list by hand, run `familiar config reload`. What a reload can't do in a running daemon is listed in [config.md](config.md#reloading). The agent's config tools refuse to change the list.
 
 ```yaml
 core:
@@ -137,6 +137,8 @@ familiar plugins add @getfamiliar/plugin-featherless   # npm-installs it and add
 familiar plugins remove @getfamiliar/plugin-ms365      # drops it from core.plugins and uninstalls
 familiar plugins list                                  # shows core + whitelisted
 ```
+
+With a running daemon, `add` loads the plugin immediately and `remove` stops it before uninstalling the package. `remove` changes nothing when something still needs the plugin (a stored inference key, a storage mount). Updating a loaded plugin by running `add` again installs the new version, which the daemon only loads after a restart.
 
 `add` refuses to duplicate a core plugin (they load automatically); `remove` refuses to touch a core plugin (they are managed by the meta-package, not the whitelist).
 

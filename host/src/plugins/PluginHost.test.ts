@@ -390,7 +390,10 @@ describe("PluginHost.reloadPluginsForChanges", () => {
         host.prepareAll();
         await host.startDaemons();
         const report = await host.reloadPluginsForChanges(["legacy.x"]);
-        assert.deepEqual(report.needsDaemonRestart, ["legacy"]);
+        assert.deepEqual(
+            report.needsDaemonRestart.map((entry) => entry.pluginId),
+            ["legacy"],
+        );
         assert.equal(starts, 1);
     });
 
@@ -496,5 +499,110 @@ describe("PluginHost.reloadPluginsForChanges", () => {
         shouldFail = true;
         const report = await host.reloadPluginsForChanges(["flaky"]);
         assert.deepEqual(report.failed, [{ pluginId: "flaky", message: "start: boom" }]);
+    });
+});
+
+describe("PluginHost plugins added and removed at runtime", () => {
+    /** Plugin that records its lifecycle calls. */
+    function recordingPlugin(id: string, calls: string[], hooks: object = {}): PluginManifest {
+        return {
+            id,
+            host: {
+                prepare: () => calls.push(`${id}:prepare`),
+                start: async () => {
+                    calls.push(`${id}:start`);
+                },
+                stop: async () => {
+                    calls.push(`${id}:stop`);
+                },
+                tools: () => [okTool("ping")],
+                ...hooks,
+            },
+        } as unknown as PluginManifest;
+    }
+
+    it("starts an added plugin once, without stopping it first", async () => {
+        const calls: string[] = [];
+        const { host, registry } = buildHost([recordingPlugin("old", calls)]);
+        host.prepareAll();
+        await host.startDaemons();
+        calls.length = 0;
+
+        await host.addPlugins([recordingPlugin("fresh", calls)]);
+        assert.deepEqual(calls, [], "adding runs no hook");
+        // The same reload also sees its new config group: must not start it twice.
+        const reload = await host.reloadPluginsForChanges(["fresh.key"]);
+        assert.deepEqual(reload.restarted, []);
+        assert.deepEqual(await host.startAddedPlugins(), { started: ["fresh"], failed: [] });
+        await host.startAddedPlugins();
+
+        assert.deepEqual(calls, ["fresh:prepare", "fresh:start"]);
+        assert.ok(registry.hasPlugin("fresh"));
+        await host.close();
+        assert.deepEqual(calls.slice(2), ["fresh:stop", "old:stop"]);
+    });
+
+    it("lets the boot start a plugin added before it", async () => {
+        const calls: string[] = [];
+        const { host } = buildHost([]);
+        host.prepareAll();
+        await host.addPlugins([recordingPlugin("fresh", calls)]);
+        assert.deepEqual(await host.startAddedPlugins(), { started: [], failed: [] });
+        await host.startDaemons();
+        await host.startAddedPlugins();
+        assert.deepEqual(calls, ["fresh:prepare", "fresh:start"]);
+        await host.close();
+    });
+
+    it("reports an added plugin whose start throws and keeps the others", async () => {
+        const calls: string[] = [];
+        const { host } = buildHost([]);
+        await host.startDaemons();
+        await host.addPlugins([
+            recordingPlugin("broken", calls, {
+                start: async () => {
+                    throw new Error("no token");
+                },
+            }),
+            recordingPlugin("fine", calls),
+        ]);
+        assert.deepEqual(await host.startAddedPlugins(), {
+            started: ["fine"],
+            failed: [{ pluginId: "broken", message: "start: no token" }],
+        });
+        await host.close();
+        assert.ok(!calls.includes("broken:stop"));
+    });
+
+    it("removes a plugin with its tools, and can add it again", async () => {
+        const calls: string[] = [];
+        const plugin = recordingPlugin("tesla", calls);
+        const { host, registry } = buildHost([plugin]);
+        host.prepareAll();
+        await host.startDaemons();
+
+        assert.equal(await host.removePlugin("tesla"), null);
+        assert.ok(!registry.hasPlugin("tesla"));
+        assert.deepEqual(host.activePlugins, []);
+
+        await host.addPlugins([plugin]);
+        await host.startAddedPlugins();
+        assert.ok(registry.hasPlugin("tesla"));
+        assert.deepEqual(calls, [
+            "tesla:prepare",
+            "tesla:start",
+            "tesla:stop",
+            "tesla:prepare",
+            "tesla:start",
+        ]);
+        await host.close();
+    });
+
+    it("keeps a running plugin without a stop hook", async () => {
+        const { host } = buildHost([recordingPlugin("legacy", [], { stop: undefined })]);
+        await host.startDaemons();
+        assert.equal((await host.removePlugin("legacy"))?.pluginId, "legacy");
+        assert.equal(host.activePlugins.length, 1);
+        await host.close();
     });
 });

@@ -16,6 +16,7 @@ import type { Bootstrap } from "../Bootstrap.js";
  */
 interface FamiliarPackageJson {
     readonly name?: string;
+    readonly version?: string;
     readonly familiar?: {
         readonly plugin?: boolean;
         readonly bundled?: boolean;
@@ -182,57 +183,126 @@ function isMapping(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** A listed plugin package that can't be used: not installed, not a plugin, or its import failed. */
+export class PluginLoadError extends Error {
+    readonly packageName: string;
+
+    /**
+     * @param packageName Package specifier.
+     * @param message Self-contained message.
+     * @param options Standard error options (`cause`).
+     */
+    constructor(packageName: string, message: string, options?: ErrorOptions) {
+        super(message, options);
+        this.name = "PluginLoadError";
+        this.packageName = packageName;
+    }
+}
+
+/** One imported plugin package. */
+export interface LoadedPlugin {
+    /** npm package name, as listed in `core.plugins` or the bundled set. */
+    readonly packageName: string;
+    /** Version in its package.json when it was imported (empty when it has none). */
+    readonly version: string;
+    /** Whether it is a prebundled core plugin (always on, not controlled by `core.plugins`). */
+    readonly isBundled: boolean;
+    /** Its `definePlugin` default export. */
+    readonly manifest: PluginManifest;
+}
+
 /**
- * Resolve and import one plugin by package specifier, returning its
- * `definePlugin` default export. Resolution is anchored at the project's
- * node_modules; on failure it falls back to the host package's own
- * node_modules (covers a global `npm i -g familiar` install). Any
- * failure logs and returns null so one broken plugin can't take the host
- * down.
+ * Require function anchored at the project's node_modules.
  *
- * @param name Package specifier to import.
- * @param req Require anchored at the project.
- * @param log Logger for diagnostics.
- * @returns The plugin manifest, or null when it can't be loaded.
+ * @param boot Bootstrap providing the home dir.
+ * @returns The require function.
  */
-async function importPlugin(
+function projectRequire(boot: Bootstrap): NodeRequire {
+    return createRequire(pathToFileURL(join(boot.homeDir, "package.json")));
+}
+
+/**
+ * Locate an installed plugin package without importing it. Resolution is
+ * anchored at the project's node_modules; on failure it falls back to the
+ * host package's own node_modules (covers a global `npm i -g familiar`
+ * install).
+ *
+ * @param name Package specifier.
+ * @param req Require anchored at the project.
+ * @returns Entry file and version.
+ * @throws {PluginLoadError} When it is not installed or not a Familiar plugin.
+ */
+function locatePlugin(
     name: string,
     req: NodeRequire,
-    log: Logger,
-): Promise<PluginManifest | null> {
-    let resolved: string;
+): { readonly entryFile: string; readonly version: string } {
+    let entryFile: string;
     let anchoredReq = req;
     try {
-        resolved = req.resolve(name);
+        entryFile = req.resolve(name);
     } catch {
         try {
             anchoredReq = createRequire(import.meta.url);
-            resolved = anchoredReq.resolve(name);
-        } catch {
-            log.warn(`plugin "${name}" is listed but not installed — skipping`);
-            return null;
+            entryFile = anchoredReq.resolve(name);
+        } catch (err) {
+            throw new PluginLoadError(name, `plugin "${name}" is listed but not installed`, {
+                cause: err,
+            });
         }
     }
-    if (!isFamiliarPlugin(resolvePluginPackageJson(name, anchoredReq))) {
-        log.warn(
-            `plugin "${name}" is not a Familiar plugin (missing \`familiar.plugin\` in its package.json) — skipping`,
+    const pkg = resolvePluginPackageJson(name, anchoredReq);
+    if (!isFamiliarPlugin(pkg)) {
+        throw new PluginLoadError(
+            name,
+            `plugin "${name}" is not a Familiar plugin (missing \`familiar.plugin\` in its package.json)`,
         );
-        return null;
     }
+    return { entryFile, version: pkg?.version ?? "" };
+}
+
+/**
+ * Version of an installed plugin package, read from disk without importing it.
+ *
+ * @param boot Bootstrap providing the home dir.
+ * @param name Package specifier.
+ * @returns The version (empty when its package.json has none).
+ * @throws {PluginLoadError} When it is not installed or not a Familiar plugin.
+ */
+export function installedPluginVersion(boot: Bootstrap, name: string): string {
+    return locatePlugin(name, projectRequire(boot)).version;
+}
+
+/**
+ * Resolve and import one plugin by package specifier.
+ *
+ * @param boot Bootstrap providing the home dir.
+ * @param name Package specifier to import.
+ * @param isBundled Whether it belongs to the prebundled core set.
+ * @returns The imported plugin.
+ * @throws {PluginLoadError} When it can't be found, isn't a plugin, or its import fails.
+ */
+export async function importPlugin(
+    boot: Bootstrap,
+    name: string,
+    isBundled: boolean,
+): Promise<LoadedPlugin> {
+    const { entryFile, version } = locatePlugin(name, projectRequire(boot));
+    let mod: { default?: PluginManifest };
     try {
-        const mod = (await import(pathToFileURL(resolved).href)) as {
-            default?: PluginManifest;
-        };
-        if (!mod.default || typeof mod.default.id !== "string") {
-            log.warn(`plugin "${name}" has no valid definePlugin() default export — skipping`);
-            return null;
-        }
-        return mod.default;
+        mod = (await import(pathToFileURL(entryFile).href)) as { default?: PluginManifest };
     } catch (err) {
         const cause = err instanceof Error ? err.message : String(err);
-        log.warn(`failed to load plugin "${name}": ${cause}`);
-        return null;
+        throw new PluginLoadError(name, `failed to load plugin "${name}": ${cause}`, {
+            cause: err,
+        });
     }
+    if (!mod.default || typeof mod.default.id !== "string") {
+        throw new PluginLoadError(
+            name,
+            `plugin "${name}" has no valid definePlugin() default export`,
+        );
+    }
+    return { packageName: name, version, isBundled, manifest: mod.default };
 }
 
 /** The two name sources feeding the active plugin set. */
@@ -254,9 +324,8 @@ export interface PluginSources {
  * @returns The bundled and whitelisted package names.
  */
 export function pluginSources(boot: Bootstrap, log: Logger): PluginSources {
-    const req = createRequire(pathToFileURL(join(boot.homeDir, "package.json")));
     return {
-        bundled: discoverBundled(boot, req, log),
+        bundled: discoverBundled(boot, projectRequire(boot), log),
         whitelisted: readPluginWhitelist(boot.configFile),
     };
 }
@@ -274,26 +343,31 @@ export function pluginSources(boot: Bootstrap, log: Logger): PluginSources {
  *
  * @param boot Bootstrap providing the home dir and asset root.
  * @param log Logger for load diagnostics.
- * @returns The loaded plugin manifests, in load order.
+ * @returns The loaded plugins, in load order.
  */
-export async function loadPlugins(boot: Bootstrap, log: Logger): Promise<PluginManifest[]> {
-    const req = createRequire(pathToFileURL(join(boot.homeDir, "package.json")));
+export async function loadPlugins(boot: Bootstrap, log: Logger): Promise<LoadedPlugin[]> {
     const { bundled, whitelisted } = pluginSources(boot, log);
     const names = [...new Set([...bundled, ...whitelisted])];
-    const out: PluginManifest[] = [];
+    const out: LoadedPlugin[] = [];
     const seenIds = new Set<string>();
     for (const name of names) {
-        const manifest = await importPlugin(name, req, log);
-        if (!manifest) {
+        let loaded: LoadedPlugin;
+        try {
+            loaded = await importPlugin(boot, name, bundled.includes(name));
+        } catch (err) {
+            log.warn(`${err instanceof Error ? err.message : String(err)} — skipping`);
             continue;
         }
-        if (seenIds.has(manifest.id)) {
-            log.warn(`duplicate plugin id "${manifest.id}" from "${name}" — ignored`);
+        const { id } = loaded.manifest;
+        if (seenIds.has(id)) {
+            log.warn(`duplicate plugin id "${id}" from "${name}" — ignored`);
             continue;
         }
-        seenIds.add(manifest.id);
-        out.push(manifest);
+        seenIds.add(id);
+        out.push(loaded);
     }
-    log.debug(`loaded ${out.length} plugin(s): ${out.map((p) => p.id).join(", ") || "none"}`);
+    log.debug(
+        `loaded ${out.length} plugin(s): ${out.map((p) => p.manifest.id).join(", ") || "none"}`,
+    );
     return out;
 }

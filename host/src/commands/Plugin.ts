@@ -20,6 +20,8 @@ import {
     readPluginWhitelist,
     resolvePluginPackageJson,
 } from "../plugins/PluginLoader.js";
+import { type ReloadReport, renderReloadReport } from "../reload/DaemonReloader.js";
+import { requestDaemonReload } from "../reload/ReloadClient.js";
 import { setConfigValue, writeConfigAtomically } from "../utils/ConfigDocument.js";
 import { lintConfigFile } from "../utils/ConfigLinter.js";
 
@@ -110,6 +112,21 @@ async function runNpm(
     spinner.stop();
 }
 
+/**
+ * Let a running daemon apply `core.plugins` and print its report.
+ *
+ * @param boot Bootstrap paths.
+ * @returns The report, or `null` when no daemon is running.
+ * @throws If the daemon is running but the request fails.
+ */
+async function applyToDaemon(boot: Bootstrap): Promise<ReloadReport | null> {
+    const report = await requestDaemonReload(boot);
+    if (report !== null) {
+        writeMarkdown(renderReloadReport(report));
+    }
+    return report;
+}
+
 /** Make a citty logger for the plugin subcommands; `verbose` enables debug output. */
 function makeLog(verbose = false): Logger {
     const level: LogLevel = verbose ? "debug" : "info";
@@ -118,7 +135,8 @@ function makeLog(verbose = false): Logger {
 
 /**
  * `familiar plugins add <pkg>` — install a plugin package into the project
- * and add it to `core.plugins` in `config/config.yml` so it loads on next start. A package
+ * and add it to `core.plugins` in `config/config.yml`. A running daemon loads it
+ * right away, otherwise it loads on the next start. A package
  * that's already a prebundled core plugin is installed as needed but not
  * appended (bundled plugins load automatically).
  */
@@ -171,10 +189,21 @@ const addCommand = defineCommand({
             const whitelisted = readPluginWhitelist(boot.configFile);
             if (whitelisted.includes(pkg)) {
                 log.info(`"${pkg}" is already listed in core.plugins`);
-                return;
+            } else {
+                writePluginWhitelist(boot, [...whitelisted, pkg]);
+                log.info(`added "${pkg}" to core.plugins`);
             }
-            writePluginWhitelist(boot, [...whitelisted, pkg]);
-            log.info(`added "${pkg}" to core.plugins — it will load on next \`familiar start\``);
+            const report = await applyToDaemon(boot);
+            if (report === null) {
+                log.info(`"${pkg}" loads on the next \`familiar start\``);
+            } else if (report.errors.length > 0) {
+                log.error(
+                    `"${pkg}" is installed and listed, but not loaded: fix the errors above, then run \`familiar config reload\``,
+                );
+                process.exitCode = 1;
+            } else if (report.plugins.notLoaded.some((entry) => entry.packageName === pkg)) {
+                process.exitCode = 1;
+            }
         } catch (error) {
             // runNpm has already dumped npm's full output; log a clean one-line
             // summary and exit non-zero instead of letting citty print a stack.
@@ -186,7 +215,8 @@ const addCommand = defineCommand({
 
 /**
  * `familiar plugins remove <pkg>` — remove a plugin from `core.plugins`
- * and uninstall the package. Refuses to remove a prebundled core plugin
+ * and uninstall the package. A running daemon stops the plugin first; when it
+ * refuses (something still uses the plugin), nothing is changed. Refuses to remove a prebundled core plugin
  * (those are managed by the `@getfamiliar/cli` meta-package, not the whitelist).
  */
 const removeCommand = defineCommand({
@@ -221,6 +251,19 @@ const removeCommand = defineCommand({
                     boot,
                     whitelisted.filter((name) => name !== pkg),
                 );
+                let isRefused = false;
+                try {
+                    isRefused = ((await applyToDaemon(boot))?.errors.length ?? 0) > 0;
+                } catch (error) {
+                    writePluginWhitelist(boot, whitelisted);
+                    throw error;
+                }
+                if (isRefused) {
+                    writePluginWhitelist(boot, whitelisted);
+                    log.error(`"${pkg}" was not removed: fix the errors above, then try again`);
+                    process.exitCode = 1;
+                    return;
+                }
                 log.info(`removed "${pkg}" from core.plugins`);
             }
             await runNpm(boot, ["uninstall", pkg], { verbose, label: `Uninstalling "${pkg}"…` });

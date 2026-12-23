@@ -274,7 +274,7 @@ function assertPluginWhitelistUnchanged(before: string, after: string): void {
     }
     throw new ToolError(
         "PluginWhitelistRefused",
-        `${PLUGINS_CONFIG_KEY} (the enabled plugins) is not editable by the agent: a plugin runs host-side code with access to the secret store. Ask the user to run \`familiar plugins add <package>\` or \`familiar plugins remove <package>\` in a terminal, then restart the daemon.`,
+        `${PLUGINS_CONFIG_KEY} (the enabled plugins) is not editable by the agent: a plugin runs host-side code with access to the secret store. Ask the user to run \`familiar plugins add <package>\` or \`familiar plugins remove <package>\` in a terminal; a running daemon applies it right away.`,
     );
 }
 

@@ -133,7 +133,9 @@ All hooks are optional and receive the plugin-scoped `HostContext`.
 | `getModelProviders` / `getModelMetaData` | Inference provider resolution | Only for plugins that own an inference provider (see `plugins/featherless`). |
 | `restartOnConfigChange` | Config reload | Foreign config keys (outside `<id>.*`) that the plugin captures in `prepare` / `start`. |
 
-A plugin that has a `start` but no `stop` can't be restarted in-process, so a config reload reports "daemon restart required" for it. Always pair the two.
+A plugin that has a `start` but no `stop` can't be restarted in-process, so a config reload reports "daemon restart required" for it. The same goes for removing it from a running daemon. Always pair the two.
+
+`familiar plugins add|remove` loads and removes plugins in a running daemon. A removed plugin's module stays in memory, and adding it again in the same version runs `prepare` and `start` on that same module, so `stop` must reset module state. A new version only loads after a daemon restart.
 
 ### `HostContext` at a glance
 

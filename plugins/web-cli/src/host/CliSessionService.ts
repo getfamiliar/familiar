@@ -25,8 +25,6 @@ export interface CliSessionServiceDeps {
 export class CliSessionService {
     private readonly deps: CliSessionServiceDeps;
     private readonly sessions = new Set<CliSession>();
-    /** The tree, described once per plugin start (`null` when it cannot be described). */
-    private commandTree: Promise<CliCommandNode | null> | null = null;
 
     /** @param deps Context pieces and process helpers. */
     constructor(deps: CliSessionServiceDeps) {
@@ -63,28 +61,24 @@ export class CliSessionService {
     }
 
     /**
-     * The CLI's command tree without the blocked root commands, cached.
+     * The CLI's command tree without the blocked root commands. Asked per
+     * connection, because plugins can be added to the running daemon.
      *
      * @returns The tree, or `null` when the host cannot describe it.
      */
-    private describeCommands(): Promise<CliCommandNode | null> {
-        if (this.commandTree === null) {
-            this.commandTree = this.deps.cli.describeCommands().then(
-                (root) => ({
-                    ...root,
-                    subCommands: root.subCommands.filter(
-                        (sub) => !BLOCKED_COMMANDS.includes(sub.name),
-                    ),
-                }),
-                (err: unknown) => {
-                    const reason = err instanceof Error ? err.message : String(err);
-                    this.deps.logger.warn(
-                        `web-cli: no tab completion, the command tree is unavailable: ${reason}`,
-                    );
-                    return null;
-                },
+    private async describeCommands(): Promise<CliCommandNode | null> {
+        try {
+            const root = await this.deps.cli.describeCommands();
+            return {
+                ...root,
+                subCommands: root.subCommands.filter((sub) => !BLOCKED_COMMANDS.includes(sub.name)),
+            };
+        } catch (err) {
+            const reason = err instanceof Error ? err.message : String(err);
+            this.deps.logger.warn(
+                `web-cli: no tab completion, the command tree is unavailable: ${reason}`,
             );
+            return null;
         }
-        return this.commandTree;
     }
 }

@@ -34,6 +34,7 @@ import { CalendarSafety } from "../calendar/CalendarSafety.js";
 import { CalendarService } from "../calendar/CalendarService.js";
 import { CalendarStore } from "../calendar/CalendarStore.js";
 import { buildCalendarTools } from "../calendar/CalendarTools.js";
+import { setPluginCommand } from "../commands/CommandTree.js";
 import { inspectPidFile } from "../commands/pidfile.js";
 import { ensurePluginImage } from "../container-bridge/PluginImages.js";
 import { PostgresContainer } from "../db/PostgresContainer.js";
@@ -74,6 +75,7 @@ import { WebMenuRegistry } from "../web/WebMenuRegistry.js";
 import { WebPluginRegistry } from "../web/WebPluginRegistry.js";
 import { WebUiRegistry } from "../web/WebUiRegistry.js";
 import { HostContextImpl } from "./HostContextImpl.js";
+import type { PluginRestartReason } from "./PluginPackages.js";
 import { PromptAppenderRegistry } from "./PromptAppenderRegistry.js";
 import { PromptPlaceholderRegistry } from "./PromptPlaceholderRegistry.js";
 import { namespaceRefusalForRun } from "./ToolNamespaceGuard.js";
@@ -113,8 +115,16 @@ export interface PluginReloadReport {
     readonly restarted: readonly string[];
     /** Plugins whose restart failed in a hook; they are disabled now. */
     readonly failed: readonly { readonly pluginId: string; readonly message: string }[];
-    /** Plugins affected by the change that have a `start` but no `stop`. */
-    readonly needsDaemonRestart: readonly string[];
+    /** Plugins affected by the change that can't be restarted in this process. */
+    readonly needsDaemonRestart: readonly PluginRestartReason[];
+}
+
+/** Outcome of starting plugins added to the running daemon. */
+export interface PluginStartReport {
+    /** Plugins started successfully. */
+    readonly started: readonly string[];
+    /** Plugins disabled because one of their hooks threw. */
+    readonly failed: PluginReloadReport["failed"];
 }
 
 /** Why a plugin was disabled: the hook that threw and what it threw. */
@@ -138,10 +148,11 @@ export class PluginHost {
     private readonly boot: Bootstrap;
     private readonly log: Logger;
     /**
-     * The active plugins, loaded once by {@link loadPlugins} and injected.
-     * Every lifecycle / collection method iterates this list in order.
+     * The active plugins. Every lifecycle / collection method iterates this
+     * list in order. {@link addPlugins} and {@link removePlugin} replace the
+     * array instead of changing it, so an iteration in progress stays valid.
      */
-    private readonly plugins: readonly PluginManifest[];
+    private plugins: readonly PluginManifest[];
     private readonly config: ConfigService;
     private readonly mcpRegistry: McpRegistry;
     private readonly mcpService: PluginMcpService;
@@ -182,7 +193,14 @@ export class PluginHost {
     /** Bastion token; the token file's value until {@link setBastionEndpoint}. */
     private bastionToken: string | undefined;
     private connection: PostgresConnection | undefined;
-    private prepared = false;
+    /** Plugins whose `prepare` was attempted, see {@link prepareAll}. */
+    private readonly preparedPlugins = new Set<string>();
+    /**
+     * Plugins the daemon activated (`start` and registrations attempted).
+     * One in the list but not in here was added to the running daemon and
+     * waits for {@link startAddedPlugins}; its `stop` must not run.
+     */
+    private readonly activatedPlugins = new Set<string>();
     /**
      * Plugins disabled because a lifecycle hook threw, keyed by plugin id.
      * A failing plugin must never take the host down: it is logged,
@@ -371,11 +389,17 @@ export class PluginHost {
      * in registration order. Duplicate keys are dropped (first plugin
      * wins, logged). Backs both provider-level metadata resolution and
      * the linter's known-provider check.
+     *
+     * @param plugins Plugins to ask; the active ones by default. A reload
+     *   passes the set it is about to activate.
+     * @returns The descriptors.
      */
-    listModelProviders(): ModelProviderDescriptor[] {
+    listModelProviders(
+        plugins: readonly PluginManifest[] = this.plugins,
+    ): ModelProviderDescriptor[] {
         const out: ModelProviderDescriptor[] = [];
         const seen = new Set<string>();
-        for (const plugin of this.plugins) {
+        for (const plugin of plugins) {
             const hook = plugin.host?.getModelProviders;
             if (!hook) {
                 continue;
@@ -753,25 +777,40 @@ export class PluginHost {
             if (map[plugin.id]) {
                 throw new Error(`Duplicate plugin id: ${plugin.id}`);
             }
-            const host = plugin.host;
-            if (!host?.commands && !host?.main) {
-                continue;
+            const command = this.buildPluginCommand(plugin);
+            if (command !== undefined) {
+                map[plugin.id] = command;
             }
-            const ctx = this.context(plugin.id);
-            map[plugin.id] = pluginRoot(
-                plugin.id,
-                host.commands?.(ctx) ?? [],
-                this.commandLifecycle(plugin.id),
-                host.main?.(ctx),
-            );
         }
         return map;
     }
 
     /**
+     * Build the root command of one plugin (`familiar <plugin-id> …`).
+     *
+     * @param plugin The plugin.
+     * @returns The command, or `undefined` when the plugin contributes none.
+     * @throws If a plugin command is missing `meta.name`.
+     */
+    private buildPluginCommand(plugin: PluginManifest): AnyCommandDef | undefined {
+        const host = plugin.host;
+        if (!host?.commands && !host?.main) {
+            return undefined;
+        }
+        const ctx = this.context(plugin.id);
+        return pluginRoot(
+            plugin.id,
+            host.commands?.(ctx) ?? [],
+            this.commandLifecycle(plugin.id),
+            host.main?.(ctx),
+        );
+    }
+
+    /**
      * Run every plugin's synchronous `prepare(ctx)` hook once per
-     * process. Idempotent — repeated calls are no-ops, so individual
-     * command entry points can call this without coordinating.
+     * process. Idempotent — repeated calls only prepare plugins added
+     * since, so individual command entry points can call this without
+     * coordinating.
      *
      * Called automatically before any plugin one-shot command's
      * `run` (see {@link commandLifecycle}) and explicitly by the daemon
@@ -787,10 +826,11 @@ export class PluginHost {
      * before throwing (storage, mail, calendar) stay registered.
      */
     prepareAll(): void {
-        if (this.prepared) {
-            return;
-        }
         for (const plugin of this.plugins) {
+            if (this.preparedPlugins.has(plugin.id)) {
+                continue;
+            }
+            this.preparedPlugins.add(plugin.id);
             const invalidPattern = findInvalidSecretPattern(plugin);
             if (invalidPattern !== undefined) {
                 this.disablePlugin(
@@ -809,7 +849,6 @@ export class PluginHost {
                 this.disablePlugin(plugin.id, "prepare", err);
             }
         }
-        this.prepared = true;
     }
 
     /**
@@ -892,31 +931,10 @@ export class PluginHost {
      */
     private async startDaemonsNow(daemonCoreTools: readonly PluginTool[]): Promise<void> {
         this.logSuppressedDevEvents();
+        // Plugins a reload added while the daemon was booting.
+        this.prepareAll();
         for (const plugin of this.plugins) {
-            const host = plugin.host;
-            if (
-                !host?.start &&
-                !host?.tools &&
-                !host?.webUi &&
-                !host?.webMenu &&
-                !host?.webPlugin
-            ) {
-                continue;
-            }
-            const ctx = this.context(plugin.id);
-            if (host?.start && !this.failedPlugins.has(plugin.id)) {
-                try {
-                    await host.start(ctx);
-                } catch (err) {
-                    this.disablePlugin(plugin.id, "start", err);
-                }
-            }
-            // `tools(ctx)` runs after `start()` resolves so closures
-            // over start-time state are safe; same for `webUi(ctx)`.
-            this.registerPluginTools(plugin, ctx);
-            this.registerPluginWebUi(plugin, ctx);
-            this.registerPluginWebMenu(plugin, ctx);
-            this.registerPluginWebPlugin(plugin, ctx);
+            await this.activatePlugin(plugin, this.context(plugin.id));
         }
         // Core tools (`cal_*`, `mail_*`, future approval-gate prompts)
         // land after every plugin's `start` so any provider that
@@ -969,6 +987,142 @@ export class PluginHost {
     }
 
     /**
+     * Run a prepared plugin's `start` hook (unless `prepare` failed) and
+     * register its tools, web UI, menu items and pages. A throwing hook
+     * disables the plugin.
+     *
+     * @param plugin The plugin.
+     * @param ctx Its host context.
+     */
+    private async activatePlugin(plugin: PluginManifest, ctx: HostContext): Promise<void> {
+        this.activatedPlugins.add(plugin.id);
+        const host = plugin.host;
+        if (host?.start && !this.failedPlugins.has(plugin.id)) {
+            try {
+                await host.start(ctx);
+            } catch (err) {
+                this.disablePlugin(plugin.id, "start", err);
+            }
+        }
+        // These hooks run after `start()` resolved, so closures over
+        // start-time state are safe.
+        this.registerPluginTools(plugin, ctx);
+        this.registerPluginWebUi(plugin, ctx);
+        this.registerPluginWebMenu(plugin, ctx);
+        this.registerPluginWebPlugin(plugin, ctx);
+    }
+
+    /** The active plugins in load order; the array is replaced, never changed. */
+    get activePlugins(): readonly PluginManifest[] {
+        return this.plugins;
+    }
+
+    /**
+     * Add plugins to the active list without running any hook yet, so
+     * their model providers and workspace templates count. In a running
+     * daemon {@link startAddedPlugins} starts them; during boot
+     * {@link startDaemons} does.
+     *
+     * @param manifests Imported plugins.
+     * @throws Error when a plugin id is already active.
+     */
+    addPlugins(manifests: readonly PluginManifest[]): Promise<void> {
+        return this.withLifecycleLock(async () => {
+            if (this.daemonState === "closed") {
+                return;
+            }
+            for (const plugin of manifests) {
+                if (this.plugins.some((active) => active.id === plugin.id)) {
+                    throw new Error(`plugin id "${plugin.id}" is already active`);
+                }
+                this.plugins = [...this.plugins, plugin];
+                this.publishPluginCommand(plugin);
+            }
+        });
+    }
+
+    /**
+     * Prepare and start every plugin added since the daemon started. A
+     * plugin whose hook throws is disabled, like at boot. Does nothing
+     * while the daemon still boots or after {@link close}.
+     *
+     * @returns Which plugins started and which failed.
+     */
+    startAddedPlugins(): Promise<PluginStartReport> {
+        return this.withLifecycleLock(async () => {
+            const started: string[] = [];
+            const failed: { pluginId: string; message: string }[] = [];
+            if (this.daemonState !== "running") {
+                return { started, failed };
+            }
+            this.prepareAll();
+            for (const plugin of this.plugins) {
+                if (this.activatedPlugins.has(plugin.id)) {
+                    continue;
+                }
+                await this.activatePlugin(plugin, this.context(plugin.id));
+                const failure = this.failedPlugins.get(plugin.id);
+                if (failure === undefined) {
+                    started.push(plugin.id);
+                    this.log.info(`plugin "${plugin.id}" added to the running daemon`);
+                } else {
+                    failed.push({
+                        pluginId: plugin.id,
+                        message: `${failure.phase}: ${failure.error.message}`,
+                    });
+                }
+            }
+            return { started, failed };
+        });
+    }
+
+    /**
+     * Stop a plugin, drop everything it registered and take it off the
+     * active list. A running plugin with a `start` but no `stop` hook stays
+     * active, because its background work could not be ended.
+     *
+     * @param pluginId Id of the plugin.
+     * @returns Why a daemon restart is needed instead, or `null` when the plugin is gone.
+     */
+    removePlugin(pluginId: string): Promise<PluginRestartReason | null> {
+        return this.withLifecycleLock(async () => {
+            const plugin = this.plugins.find((active) => active.id === pluginId);
+            if (plugin === undefined || this.daemonState === "closed") {
+                return null;
+            }
+            if (this.isPluginRunning(pluginId) && plugin.host?.start && !plugin.host.stop) {
+                return {
+                    pluginId,
+                    reason: "it has no stop hook, so it keeps running until then",
+                };
+            }
+            await this.stopPlugin(plugin, "removing it anyway");
+            this.unregisterPlugin(pluginId);
+            this.preparedPlugins.delete(pluginId);
+            this.activatedPlugins.delete(pluginId);
+            this.plugins = this.plugins.filter((active) => active !== plugin);
+            setPluginCommand(pluginId, null);
+            this.log.info(`plugin "${pluginId}" removed from the running daemon`);
+            return null;
+        });
+    }
+
+    /**
+     * Put an added plugin's commands into the described command tree
+     * (tab completion of the web console). A throw is only logged.
+     *
+     * @param plugin The added plugin.
+     */
+    private publishPluginCommand(plugin: PluginManifest): void {
+        try {
+            setPluginCommand(plugin.id, this.buildPluginCommand(plugin) ?? null);
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            this.log.warn(`plugin "${plugin.id}" commands are not listed: ${message}`);
+        }
+    }
+
+    /**
      * Restart every plugin a config reload affects: those whose own
      * `<plugin.id>.*` group or one of its declared
      * {@link import("@getfamiliar/shared").PluginHostManifest.restartOnConfigChange}
@@ -1013,7 +1167,7 @@ export class PluginHost {
     ): Promise<PluginReloadReport> {
         const restarted: string[] = [];
         const failed: { pluginId: string; message: string }[] = [];
-        const needsDaemonRestart: string[] = [];
+        const needsDaemonRestart: PluginRestartReason[] = [];
         for (const plugin of this.plugins) {
             const watched = [plugin.id, ...(plugin.host?.restartOnConfigChange ?? [])];
             const isAffected =
@@ -1026,10 +1180,13 @@ export class PluginHost {
             if (!isAffected || !plugin.host || this.daemonState === "closed") {
                 continue;
             }
+            if (this.daemonState === "running" && !this.activatedPlugins.has(plugin.id)) {
+                continue; // just added; startAddedPlugins starts it with the current config
+            }
             if (this.daemonState === "booting") {
                 this.reprepareBeforeStart(plugin);
             } else if (this.isPluginRunning(plugin.id) && plugin.host.start && !plugin.host.stop) {
-                needsDaemonRestart.push(plugin.id);
+                needsDaemonRestart.push({ pluginId: plugin.id, reason: "it has no stop hook" });
                 this.log.warn(
                     `plugin "${plugin.id}" config or secrets changed, but the plugin has no stop hook — restart the daemon to apply it`,
                 );
@@ -1051,15 +1208,15 @@ export class PluginHost {
     }
 
     /**
-     * Whether the plugin's `start` ran successfully (or it has none) —
-     * i.e. it was not disabled in `prepare` or `start`.
+     * Whether the plugin was activated and its `start` ran successfully (or
+     * it has none) — i.e. it was not disabled in `prepare` or `start`.
      *
      * @param pluginId Plugin id.
      * @returns `true` when the plugin is live.
      */
     private isPluginRunning(pluginId: string): boolean {
         const phase = this.failedPlugins.get(pluginId)?.phase;
-        return phase !== "prepare" && phase !== "start";
+        return this.activatedPlugins.has(pluginId) && phase !== "prepare" && phase !== "start";
     }
 
     /**
@@ -1079,30 +1236,39 @@ export class PluginHost {
     }
 
     /**
-     * Drop everything a plugin registered with the host, clear its
-     * recorded failure and run its `prepare` hook again (a throw disables
-     * it in phase `prepare`).
+     * Drop everything a plugin registered with the host and clear its
+     * recorded failure.
+     *
+     * @param pluginId Id of the plugin.
+     */
+    private unregisterPlugin(pluginId: string): void {
+        this.toolsRegistry?.unregisterPlugin(pluginId);
+        this.mailRegistry.unregisterPlugin(pluginId);
+        this.calendarRegistry.unregisterPlugin(pluginId);
+        this.storageRegistry.unregisterPlugin(pluginId);
+        this.secretStoreInstance?.providers.unregisterPlugin(pluginId);
+        this.promptAppenderRegistry.unregisterPlugin(pluginId);
+        this.promptPlaceholderRegistry.unregisterPlugin(pluginId);
+        this.trustedProxyRegistry.unregisterPlugin(pluginId);
+        this.webUiRegistry.unregisterPlugin(pluginId);
+        this.webMenuRegistry.unregisterPlugin(pluginId);
+        this.webPluginRegistry.unregisterPlugin(pluginId);
+        this.approvalChannelRegistry.unregisterPlugin(pluginId);
+        this.secretInputChannelRegistry.unregisterPlugin(pluginId);
+        this.storageService.resetCaches();
+        this.failedPlugins.delete(pluginId);
+    }
+
+    /**
+     * Drop a plugin's registrations and run its `prepare` hook again (a
+     * throw disables it in phase `prepare`).
      *
      * @param plugin The plugin.
      * @returns The plugin's fresh host context.
      */
     private unregisterAndPrepare(plugin: PluginManifest): HostContext {
-        this.toolsRegistry?.unregisterPlugin(plugin.id);
-        this.mailRegistry.unregisterPlugin(plugin.id);
-        this.calendarRegistry.unregisterPlugin(plugin.id);
-        this.storageRegistry.unregisterPlugin(plugin.id);
-        this.secretStoreInstance?.providers.unregisterPlugin(plugin.id);
-        this.promptAppenderRegistry.unregisterPlugin(plugin.id);
-        this.promptPlaceholderRegistry.unregisterPlugin(plugin.id);
-        this.trustedProxyRegistry.unregisterPlugin(plugin.id);
-        this.webUiRegistry.unregisterPlugin(plugin.id);
-        this.webMenuRegistry.unregisterPlugin(plugin.id);
-        this.webPluginRegistry.unregisterPlugin(plugin.id);
-        this.approvalChannelRegistry.unregisterPlugin(plugin.id);
-        this.secretInputChannelRegistry.unregisterPlugin(plugin.id);
-        this.storageService.resetCaches();
-        this.failedPlugins.delete(plugin.id);
-
+        this.unregisterPlugin(plugin.id);
+        this.preparedPlugins.add(plugin.id);
         const ctx = this.context(plugin.id);
         if (plugin.host?.prepare) {
             try {
@@ -1129,35 +1295,31 @@ export class PluginHost {
      * @param plugin The plugin to restart.
      */
     private async restartPlugin(plugin: PluginManifest): Promise<void> {
-        const host = plugin.host;
-        if (!host) {
-            return;
-        }
-        if (this.isPluginRunning(plugin.id) && host.stop) {
-            try {
-                await host.stop(this.context(plugin.id));
-            } catch (err) {
-                const message = err instanceof Error ? err.message : String(err);
-                this.log.error(
-                    { plugin: plugin.id, err: message },
-                    `plugin "${plugin.id}" stop hook threw during restart: ${message} — restarting anyway`,
-                );
-            }
-        }
-        const ctx = this.unregisterAndPrepare(plugin);
-        if (host.start && !this.failedPlugins.has(plugin.id)) {
-            try {
-                await host.start(ctx);
-            } catch (err) {
-                this.disablePlugin(plugin.id, "start", err);
-            }
-        }
-        this.registerPluginTools(plugin, ctx);
-        this.registerPluginWebUi(plugin, ctx);
-        this.registerPluginWebMenu(plugin, ctx);
-        this.registerPluginWebPlugin(plugin, ctx);
+        await this.stopPlugin(plugin, "restarting anyway");
+        await this.activatePlugin(plugin, this.unregisterAndPrepare(plugin));
         if (!this.failedPlugins.has(plugin.id)) {
             this.log.info(`plugin "${plugin.id}" restarted after config change`);
+        }
+    }
+
+    /**
+     * Run a running plugin's `stop` hook; a throw is only logged.
+     *
+     * @param plugin The plugin.
+     * @param consequence What happens after a throw, for the log line.
+     */
+    private async stopPlugin(plugin: PluginManifest, consequence: string): Promise<void> {
+        if (!this.isPluginRunning(plugin.id) || !plugin.host?.stop) {
+            return;
+        }
+        try {
+            await plugin.host.stop(this.context(plugin.id));
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            this.log.error(
+                { plugin: plugin.id, err: message },
+                `plugin "${plugin.id}" stop hook threw: ${message} — ${consequence}`,
+            );
         }
     }
 
@@ -1287,30 +1449,11 @@ export class PluginHost {
      */
     private async stopPluginsNow(): Promise<void> {
         this.daemonState = "closed";
-        for (let i = this.plugins.length - 1; i >= 0; i--) {
-            const plugin = this.plugins[i];
-            const stop = plugin?.host?.stop;
-            if (!stop) {
-                continue;
-            }
-            // A plugin whose prepare/start threw never initialized, so
-            // there is nothing to drain. A `tools` failure leaves the
-            // started daemon running — that one still gets stopped.
-            const failurePhase = this.failedPlugins.get(plugin.id)?.phase;
-            if (failurePhase === "prepare" || failurePhase === "start") {
-                continue;
-            }
-            try {
-                await stop(this.context(plugin.id));
-            } catch (err) {
-                this.log.error(
-                    {
-                        plugin: plugin.id,
-                        err: err instanceof Error ? err.message : String(err),
-                    },
-                    "plugin stop hook threw",
-                );
-            }
+        // A plugin whose prepare/start threw never initialized, so there is
+        // nothing to drain. A `tools` failure leaves the started daemon
+        // running — that one still gets stopped.
+        for (const plugin of [...this.plugins].reverse()) {
+            await this.stopPlugin(plugin, "continuing the shutdown");
         }
     }
 

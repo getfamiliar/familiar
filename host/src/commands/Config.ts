@@ -242,7 +242,7 @@ async function validateProviders(boot: ReturnType<typeof bootstrap>): Promise<st
         streams: [process.stdout.isTTY ? prettyStdoutStream() : jsonStdoutStream()],
     });
     const config = new HostConfigService(boot.configFile);
-    const plugins = await loadPlugins(boot, log);
+    const plugins = (await loadPlugins(boot, log)).map((loaded) => loaded.manifest);
     const pluginHost = new PluginHost(boot, log, plugins, config);
     try {
         const keys = await pluginHost.listInferenceProviders();

@@ -26,6 +26,8 @@ When two sources ship the same path, the earlier one wins: core first, then plug
 
 **History.** The workspace is a git repository (created on the first start, via isomorphic-git, no system `git` needed). The host commits a snapshot before syncing, one commit with the automatic changes, and one commit per decision of the update agent. Undo any of them with git. Only the host writes the repository. When `workspace/.stfolder` exists (Syncthing), `.git` is added to `.stignore` first: every machine keeps its own history. If git fails, the updater still seeds new files but overwrites and removes nothing.
 
+**Plugins added to a running daemon** (`familiar plugins add`) get the same sync right away, limited to that plugin's files and notes; what it leaves open is settled after any update still in progress. With `core.autoUpdate: false` it is skipped and the reload report says so.
+
 **Telling the user.** Automatic overwrites and removals produce a banner written by the host. For what is left open, the host's `WorkspaceMergeCoordinator` starts one exact, privileged agent run per item, in the background after the daemon is up: first one `update:apply-note` event per new update note (handler `update/apply-note.md`), then one `update:merge-file` event per pending file (handler `update/merge-file.md`). It waits for each, so they run one after another, each with a full tool budget and no limit on the number of items. Each run answers with one line (`decided: …` or `question: …`); afterwards the host checks what is still pending, writes the report `files/updates/<date>.md` (commits it) and creates the banners: one summarizing what was updated, one when decisions need the user. Each event's idempotency key fingerprints its item (path, situation, workspace content), so an item an earlier start already handed over — e.g. one the agent left as a question — is not run again until the file changes; such items are only listed under "Still open from an earlier update" when there is something new to report. On daemon shutdown the coordinator stops before the next item; the rest follows on the next start. The policy for merging lives in the workspace skill `skills/workspace-update/SKILL.md`; the chat agent uses it to discuss open items with the user.
 
 **Tools** (group `workspace`): `workspace_update_status` and `workspace_update_diff` (read-only), `workspace_update_resolve` and `workspace_update_note_done` (privileged). **CLI:** `familiar workspace status`, `familiar workspace diff <path>`, `familiar workspace resolve <path> use_template|accept_live [--summary …]`. They work without the daemon.
@@ -71,7 +73,7 @@ export default definePlugin({
 - Don't edit a published note to change what it does; add a new one. Fixing a typo is fine.
 - Delete notes only when no supported version can still be upgraded from before them.
 
-A fresh install (no `data/workspace-base/state.json` yet) marks every existing note as done without running it: the new workspace is seeded from the current templates, so historic migrations don't apply.
+A fresh install (no `data/workspace-base/state.json` yet) marks every existing note as done without running it: the new workspace is seeded from the current templates, so historic migrations don't apply. The same goes for the notes of a plugin this workspace sees for the first time (`knownSources` in `state.json`). A plugin that was removed and is installed again stays known, so notes published in between run.
 
 ### What to write
 

@@ -9,6 +9,22 @@ import type { ArgDef, ArgsDef, CommandDef } from "citty";
 let registeredRoot: CommandDef | undefined;
 
 /**
+ * Root commands of plugins added to (or, as `null`, removed from) the
+ * running daemon since the root was built.
+ */
+const pluginCommandChanges = new Map<string, CommandDef | null>();
+
+/**
+ * Record a plugin's root command after the daemon added or removed the plugin.
+ *
+ * @param pluginId Plugin id (the command's name).
+ * @param command Its command, or `null` when it has none (any more).
+ */
+export function setPluginCommand(pluginId: string, command: CommandDef | null): void {
+    pluginCommandChanges.set(pluginId, command);
+}
+
+/**
  * Remember the CLI's root command for {@link describeRegisteredCommands}.
  *
  * @param root The fully built root command (core and plugin commands).
@@ -29,7 +45,15 @@ export async function describeRegisteredCommands(): Promise<CliCommandNode> {
             "the familiar command tree is unknown: this process was not started through the familiar CLI entry",
         );
     }
-    return describeCommandTree(registeredRoot, "familiar");
+    const subCommands = { ...(await resolveValue(registeredRoot.subCommands)) };
+    for (const [pluginId, command] of pluginCommandChanges) {
+        if (command === null) {
+            delete subCommands[pluginId];
+        } else {
+            subCommands[pluginId] = command;
+        }
+    }
+    return describeCommandTree({ ...registeredRoot, subCommands }, "familiar");
 }
 
 /**

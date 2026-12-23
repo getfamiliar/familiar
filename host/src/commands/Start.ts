@@ -76,6 +76,7 @@ import {
 import { HostContextImpl } from "../plugins/HostContextImpl.js";
 import { PluginHost } from "../plugins/PluginHost.js";
 import { loadPlugins } from "../plugins/PluginLoader.js";
+import { PluginPackages } from "../plugins/PluginPackages.js";
 import { PluginToolsGateway } from "../plugins/ToolsGateway.js";
 import { PluginToolsRegistry } from "../plugins/ToolsRegistry.js";
 import { DaemonReloader, renderReloadReport } from "../reload/DaemonReloader.js";
@@ -105,6 +106,7 @@ import {
     logWorkspaceSync,
     WorkspaceMergeCoordinator,
 } from "../workspace/WorkspaceMergeCoordinator.js";
+import { WorkspaceMergeQueue } from "../workspace/WorkspaceMergeQueue.js";
 import { buildTemplateSources } from "../workspace/WorkspaceReference.js";
 import { WorkspaceUpdater } from "../workspace/WorkspaceUpdater.js";
 import { buildWorkspaceUpdateTools } from "../workspace/WorkspaceUpdateTools.js";
@@ -217,8 +219,17 @@ export const startCommand = defineCommand({
             // here if the file is malformed.
             const mcpRegistry = new McpRegistry(boot.mcpConfigFile, log);
 
-            const plugins = await loadPlugins(boot, log);
-            const pluginHost = new PluginHost(boot, log, plugins, config, mcpRegistry);
+            const loadedPlugins = await loadPlugins(boot, log);
+            const pluginHost = new PluginHost(
+                boot,
+                log,
+                loadedPlugins.map((loaded) => loaded.manifest),
+                config,
+                mcpRegistry,
+            );
+            const pluginPackages = new PluginPackages(boot, loadedPlugins, () =>
+                pluginHost.activePlugins.map((plugin) => plugin.id),
+            );
 
             // Postgres and the secret store come first. Everything else — the
             // workspace sync, plugins, inference, the agent container, the
@@ -332,19 +343,23 @@ export const startCommand = defineCommand({
             const workspaceUpdater = new WorkspaceUpdater({
                 workspaceDir: boot.workspaceDir,
                 baseDir: boot.workspaceBaseDir,
-                sources: () => buildTemplateSources(boot, plugins),
+                sources: () => buildTemplateSources(boot, pluginHost.activePlugins),
                 git: workspaceGit,
             });
             const isWorkspaceAutoUpdateEnabled = config.getBool("core.autoUpdate", true);
             const workspaceSyncReport = isWorkspaceAutoUpdateEnabled
                 ? await workspaceUpdater.sync(boot.version)
                 : null;
+            // Settles what a sync left open, one agent run per file / note, in
+            // the background; starts once events can be emitted (below).
+            const workspaceMergeQueue = new WorkspaceMergeQueue();
             if (workspaceSyncReport === null) {
                 log.info(
                     "workspace update: skipped because core.autoUpdate is false (no seeding, no template updates, no git commits)",
                 );
             } else {
                 logWorkspaceSync(log, workspaceSyncReport);
+                workspaceMergeQueue.enqueue(workspaceSyncReport);
             }
 
             // Sync plugin init runs before any `start(ctx)` so cross-
@@ -496,6 +511,20 @@ export const startCommand = defineCommand({
                 mcpConfigFile: boot.mcpConfigFile,
                 config,
                 pluginHost,
+                pluginPackages,
+                syncPluginWorkspace: async (pluginId) => {
+                    if (!isWorkspaceAutoUpdateEnabled) {
+                        const warning = `workspace files of plugin "${pluginId}" were not added because core.autoUpdate is false`;
+                        log.info(warning);
+                        return warning;
+                    }
+                    const report = await workspaceUpdater.sync(boot.version, {
+                        onlySource: pluginId,
+                    });
+                    logWorkspaceSync(log, report);
+                    workspaceMergeQueue.enqueue(report);
+                    return null;
+                },
                 toolsRegistry: pluginToolsRegistry,
                 mcpRegistry,
                 mcpGateway,
@@ -701,21 +730,21 @@ export const startCommand = defineCommand({
             });
             // Settle what the sync left open, one agent run per file / note, in
             // the background: the daemon doesn't wait for the merges.
-            const workspaceMergeCoordinator =
-                workspaceSyncReport === null
-                    ? null
-                    : new WorkspaceMergeCoordinator({
-                          report: workspaceSyncReport,
-                          updater: workspaceUpdater,
-                          emit: (event) => cronCtx.events.emit(event),
-                          banners: new BannerBus(await pluginHost.ensureConnection()),
-                          workspaceDir: boot.workspaceDir,
-                          git: workspaceGit,
-                          timezone: config.getString("core.timezone", "UTC"),
-                          version: boot.version,
-                          log: log.child({ component: "workspace-update" }),
-                      });
-            void workspaceMergeCoordinator?.run();
+            const mergeBanners = new BannerBus(await pluginHost.ensureConnection());
+            workspaceMergeQueue.start(
+                (report) =>
+                    new WorkspaceMergeCoordinator({
+                        report,
+                        updater: workspaceUpdater,
+                        emit: (event) => cronCtx.events.emit(event),
+                        banners: mergeBanners,
+                        workspaceDir: boot.workspaceDir,
+                        git: workspaceGit,
+                        timezone: config.getString("core.timezone", "UTC"),
+                        version: boot.version,
+                        log: log.child({ component: "workspace-update" }),
+                    }),
+            );
 
             const cronScheduler = new CronjobScheduler({
                 watcher: workspaceWatcher,
@@ -835,7 +864,7 @@ export const startCommand = defineCommand({
                     await safeStop(log, "scheduled-subagent scheduler", () =>
                         scheduledSubagentScheduler.stop(),
                     );
-                    workspaceMergeCoordinator?.stop();
+                    workspaceMergeQueue.stop();
                     pluginHost.approvals.stop();
                     pluginHost.secretInput.stop();
                     await safeStop(log, "chat compactor", () => chatCompactor.stop());
