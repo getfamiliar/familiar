@@ -122,7 +122,7 @@ export type {
     NewEvent,
 } from "./Event.js";
 export { EVENT_PRIORITY } from "./Event.js";
-export { DuplicateIdempotencyKeyError, EventBus } from "./EventBus.js";
+export { DuplicateIdempotencyKeyError, EventBus, type ListedEventRow } from "./EventBus.js";
 export { hasInvisibleText, stripInvisibleText } from "./ExternalText.js";
 export { estimateTokens } from "./estimateTokens.js";
 export type { FileReadSummary, FileReadSummaryOptions, NewFileRead } from "./FileRead.js";

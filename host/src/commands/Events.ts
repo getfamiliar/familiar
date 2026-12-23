@@ -274,10 +274,10 @@ function renderPromptPreview(prompt: string): string {
 
 /**
  * `familiar events list [search] [-n N]` — print a table of the last N events
- * (default 10), newest first. Columns: ID, TOPIC, STATE,
- * PROMPT (first ~100 chars). When `search` is given, only rows whose
- * topic, prompt, or payload case-insensitively contain
- * the substring are listed. Intended as the entry point to find an
+ * (default 10), newest first. Columns: ID, TOPIC, HANDLER, STATE,
+ * PROMPT (first ~100 chars). When `search` is given, only the event with
+ * that id (listed first) and rows whose topic, prompt, payload,
+ * or handler (path or topic, subagents included) case-insensitively contain the substring are listed. Intended as the entry point to find an
  * event id to drill into with `events report <id>`.
  */
 const eventsListCommand = defineCommand({
@@ -290,7 +290,7 @@ const eventsListCommand = defineCommand({
             type: "positional",
             required: false,
             description:
-                "Optional case-insensitive substring matched against topic, handler, prompt, and payload.",
+                "Optional event id, or case-insensitive substring matched against topic, handler, prompt, and payload.",
         },
         n: {
             type: "string",
@@ -339,10 +339,11 @@ const eventsListCommand = defineCommand({
             const tableRows = rows.map((row) => [
                 row.id,
                 row.topic,
+                row.handlerPath ?? "—",
                 row.state,
                 renderPromptPreview(row.prompt),
             ]);
-            writeMarkdown(markdownTable(["ID", "TOPIC", "STATE", "PROMPT"], tableRows), {
+            writeMarkdown(markdownTable(["ID", "TOPIC", "HANDLER", "STATE", "PROMPT"], tableRows), {
                 raw,
             });
         } finally {

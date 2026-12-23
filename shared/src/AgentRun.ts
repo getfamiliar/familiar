@@ -56,6 +56,13 @@ export interface AgentRunRow {
      */
     readonly isExactTopic: boolean;
     /**
+     * Workspace-relative path of the handler file the run executed, e.g.
+     * `mail/index.md`. With fallback it is less specific than
+     * {@link topic}. `null` until the file is loaded, and for runs whose
+     * handler could not be loaded.
+     */
+    readonly handlerPath: string | null;
+    /**
      * Resolved model id actually used for this run, of the form
      * `<provider>/<modelId>` (e.g. `featherless/zai-org/GLM-5.1`).
      * Distinct from the handler's *declared* model in markdown:
@@ -201,6 +208,7 @@ export interface AgentRunPatch {
     readonly error?: string | null;
     readonly priority?: number;
     readonly model?: string | null;
+    readonly handlerPath?: string;
     readonly systemPrompt?: string | null;
     readonly initialMessages?: unknown;
     readonly calltype?: AgentRunCallType | null;

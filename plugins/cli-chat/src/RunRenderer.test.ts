@@ -56,6 +56,7 @@ function makeRun(overrides: Partial<AgentRunRow> = {}): AgentRunRow {
         calltype: null,
         retryCount: 0,
         notBefore: null,
+        handlerPath: null,
         model: null,
         systemPrompt: null,
         createdAt: new Date(),

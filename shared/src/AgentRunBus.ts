@@ -35,6 +35,7 @@ interface RawAgentRunRow {
     calltype: string | null;
     retry_count: number;
     not_before: Date | null;
+    handler_path: string | null;
     model: string | null;
     system_prompt: string | null;
     initial_messages: unknown;
@@ -145,6 +146,10 @@ export class AgentRunBus {
         if (patch.priority !== undefined) {
             sets.push(`priority = $${n++}`);
             values.push(patch.priority);
+        }
+        if (patch.handlerPath !== undefined) {
+            sets.push(`handler_path = $${n++}`);
+            values.push(patch.handlerPath);
         }
         if (patch.model !== undefined) {
             sets.push(`model = $${n++}`);
@@ -452,6 +457,7 @@ function mapRow(raw: RawAgentRunRow): AgentRunRow {
                 : null,
         retryCount: raw.retry_count,
         notBefore: raw.not_before,
+        handlerPath: raw.handler_path,
         model: raw.model,
         systemPrompt: raw.system_prompt,
         initialMessages: raw.initial_messages,

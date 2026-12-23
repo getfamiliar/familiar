@@ -72,6 +72,15 @@ interface RawEventRow {
     updated_at: Date;
 }
 
+/** An event as listed for people and the agent, with the handler that ran for it. */
+export interface ListedEventRow extends EventRow {
+    /**
+     * Workspace-relative path of the root run's handler file; `null` while
+     * none was loaded.
+     */
+    readonly handlerPath: string | null;
+}
+
 /**
  * Domain client for the `events` table that backs the host ↔ container bus.
  *
@@ -296,54 +305,40 @@ export class EventBus {
      * @param limit Maximum number of rows to return. Must be a positive integer.
      * @returns Up to `limit` event rows ordered by descending `(created_at, id)`.
      */
-    async listLatest(limit: number): Promise<EventRow[]> {
-        const result = await this.connection.getPool().query<RawEventRow>(
-            `SELECT * FROM events
-                 ORDER BY created_at DESC, id DESC
-                 LIMIT $1`,
-            [limit],
-        );
-        return result.rows.map(mapRow);
+    async listLatest(limit: number): Promise<ListedEventRow[]> {
+        return this.listFiltered({ limit });
     }
 
     /**
-     * Fetch the most recently created N event rows whose topic,
-     * prompt, or payload (cast to text) case-insensitively contains `needle`.
-     * Used by `familiar events list <search>` so the operator can grep the
-     * recent bus without piping through `grep`.
-     *
-     * Substring match via `ILIKE '%needle%'`; the needle is escaped for the
-     * SQL `LIKE` metacharacters `%`, `_`, and `\`. No index is added — at
-     * interactive scale a sequential scan is fine.
+     * Fetch the most recently created N event rows matching a free-text
+     * search. Used by `familiar events list <search>`; same matching and
+     * order as `search` in {@link listFiltered}.
      *
      * @param limit Maximum number of rows to return. Must be a positive integer.
-     * @param needle Case-insensitive substring to search for.
-     * @returns Up to `limit` matching event rows ordered by descending `(created_at, id)`.
+     * @param needle Event id, handler or case-insensitive substring to search for.
+     * @returns Up to `limit` matching event rows.
      */
-    async searchLatest(limit: number, needle: string): Promise<EventRow[]> {
-        const pattern = `%${needle.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-        const result = await this.connection.getPool().query<RawEventRow>(
-            `SELECT * FROM events
-                 WHERE topic                          ILIKE $2
-                    OR coalesce(prompt, '')           ILIKE $2
-                    OR payload::text                  ILIKE $2
-                 ORDER BY created_at DESC, id DESC
-                 LIMIT $1`,
-            [limit, pattern],
-        );
-        return result.rows.map(mapRow);
+    async searchLatest(limit: number, needle: string): Promise<ListedEventRow[]> {
+        return this.listFiltered({ limit, search: needle });
     }
 
     /**
      * Latest N event rows matching every supplied filter. Drives the
      * agent-facing `event_list` reflection tool, which lets the agent
      * narrow by state, date window, and free-text needle simultaneously
-     * — combinations the older {@link listLatest} / {@link searchLatest}
-     * pair can't express. Both of those stay as the CLI's call sites.
+     * — combinations {@link listLatest} / {@link searchLatest} can't
+     * express. Both of those stay as the CLI's call sites.
      *
-     * Substring match (when `search` is set) is the same ILIKE-against-
-     * `(topic, prompt, payload::text)` predicate
-     * {@link searchLatest} uses. `dateFrom` is inclusive, `dateTo` is
+     * `search` matches the event whose id it is, and every event whose
+     * topic, prompt, payload (cast to text) or handler contains it,
+     * ignoring case. Handlers are those of all runs of the event, subagents
+     * included, by file path and by topic. The `LIKE` metacharacters `%`, `_` and `\` are taken literally. The id
+     * has to match completely (`42` is not a search for `1427`), and that
+     * event comes first, so newer events that merely mention the id can't
+     * push it past the limit. Otherwise rows are newest first. No index
+     * backs this: at interactive scale a sequential scan is fine.
+     *
+     * `dateFrom` is inclusive, `dateTo` is
      * exclusive (`created_at >= $from AND created_at < $to`), so the
      * agent can pass two midnights to get a single local day without
      * worrying about the boundary instant.
@@ -354,18 +349,24 @@ export class EventBus {
         readonly state?: EventState;
         readonly dateFrom?: Date;
         readonly dateTo?: Date;
-    }): Promise<EventRow[]> {
+    }): Promise<ListedEventRow[]> {
         const conditions: string[] = [];
         const values: unknown[] = [];
         let n = 1;
+        let order = "created_at DESC, id DESC";
 
         if (filter.search !== undefined && filter.search.length > 0) {
             const pattern = `%${filter.search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+            const isIdMatch = `id::text = $${n + 1}`;
             conditions.push(
-                `(topic ILIKE $${n} OR coalesce(prompt, '') ILIKE $${n} OR payload::text ILIKE $${n})`,
+                `(topic ILIKE $${n} OR coalesce(prompt, '') ILIKE $${n} OR payload::text ILIKE $${n} OR ${isIdMatch}
+                  OR EXISTS (SELECT 1 FROM agentruns run
+                              WHERE run.event_id = events.id
+                                AND (run.topic ILIKE $${n} OR run.handler_path ILIKE $${n})))`,
             );
-            values.push(pattern);
-            n++;
+            order = `(${isIdMatch}) DESC, ${order}`;
+            values.push(pattern, filter.search.trim());
+            n += 2;
         }
         if (filter.state !== undefined) {
             conditions.push(`state = $${n++}`);
@@ -384,14 +385,23 @@ export class EventBus {
         values.push(filter.limit);
         const limitParam = `$${n}`;
 
-        const result = await this.connection.getPool().query<RawEventRow>(
-            `SELECT * FROM events
+        const result = await this.connection
+            .getPool()
+            .query<RawEventRow & { root_handler_path: string | null }>(
+                `SELECT events.*,
+                    (SELECT root.handler_path FROM agentruns root
+                      WHERE root.event_id = events.id AND root.parent_agentrun_id IS NULL
+                      ORDER BY root.id DESC LIMIT 1) AS root_handler_path
+             FROM events
              ${where}
-             ORDER BY created_at DESC, id DESC
+             ORDER BY ${order}
              LIMIT ${limitParam}`,
-            values,
-        );
-        return result.rows.map(mapRow);
+                values,
+            );
+        return result.rows.map((raw) => ({
+            ...mapRow(raw),
+            handlerPath: raw.root_handler_path,
+        }));
     }
 
     /**

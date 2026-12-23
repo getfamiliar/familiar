@@ -200,6 +200,10 @@ ALTER TABLE agentruns ADD COLUMN IF NOT EXISTS not_before timestamptz;
 -- NULL for any agentrun that never reached generate() (failed at
 -- handler-load time, etc.).
 ALTER TABLE agentruns ADD COLUMN IF NOT EXISTS model text;
+-- Workspace-relative path of the handler file this run executed (e.g.
+-- 'mail/index.md' for topic 'mail:new:ms365' without a file of its own).
+-- Stamped by AgentRunner once the file is loaded; NULL when none loaded.
+ALTER TABLE agentruns ADD COLUMN IF NOT EXISTS handler_path text;
 -- Resolved prompt (rendered prompt template: system prompt, then
 -- user-message head) used for this agentrun. Populated by AgentRunner
 -- only when core.logSystemPrompt is true; otherwise NULL. Surfaced

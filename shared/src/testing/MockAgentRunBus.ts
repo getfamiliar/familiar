@@ -56,6 +56,7 @@ export class MockAgentRunBus {
             calltype: (run.calltype ?? null) as AgentRunCallType | null,
             retryCount: 0,
             notBefore: null,
+            handlerPath: null,
             model: null,
             systemPrompt: null,
             initialMessages: null,
@@ -80,6 +81,7 @@ export class MockAgentRunBus {
             resultText: patch.resultText === undefined ? row.resultText : patch.resultText,
             error: patch.error === undefined ? row.error : patch.error,
             priority: patch.priority ?? row.priority,
+            handlerPath: patch.handlerPath ?? row.handlerPath,
             model: patch.model === undefined ? row.model : patch.model,
             systemPrompt: patch.systemPrompt === undefined ? row.systemPrompt : patch.systemPrompt,
             initialMessages:

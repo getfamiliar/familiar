@@ -27,6 +27,7 @@ API keys, tokens and passwords never go through you. They live in the encrypted 
 
 ## Recipes
 
-- Settings in `config.yml` (models, mail/calendar safety, chat, plugins): read `skills/configuration/config.md`.
+- Settings in `config.yml` (mail/calendar safety, chat, plugins): read `skills/configuration/config.md`.
+- Models and LLM providers (add a provider via its API key, model ids from models.dev, `defaultModel`, aliases like `fast` / `smart`, reasoning levels such as `@high`, concurrency limits): read `skills/configuration/models.md`.
 - Web interface access (the user asks for a login link or how to reach the web UI; `web_login_link`, `webserver.*` settings, LAN / Tailscale addresses): read `skills/configuration/web-interface.md`.
 - MCP servers in `mcp.yml` (add, remove, env vars, tool gating, where a server keeps its login): read `skills/configuration/mcp.md`. To add a server, follow its "Adding a server" steps: purpose first, then `mcp_registry_search` / `mcp_registry_details`, fit check and tool-gating proposal before `mcp_add`.

@@ -9,7 +9,7 @@ description: Inspect your own runtime — processed events, agent runs, schedule
 |---|---|
 | `system_status` | Host snapshot: CPU/load, memory, uptime, disk for data + scratch, temperature, and how the secret store is protected (mode, method such as TPM, locked or not, number of secrets and recovery keys). Cheap — first call for any "how are you" or health question, and for "is my TPM used?" / "are my secrets safe?". |
 | `inference_status` | Per-model call health over the last `windowMinutes` (default 60, max 1440): successes, retryable/fatal errors, status codes, time since last success. First call for "are the models working?" or unexplained slowness. |
-| `event_list` | Recent events (newest first) with state. Filter by `state` (pending/running/done/failed), `search`, `dateFrom`/`dateTo`. Entry point for anything about past work. |
+| `event_list` | Recent events (newest first) with state. Filter by `state` (pending/running/done/failed), `search` (event id, or text in topic, handler, prompt, payload; handlers of subagents count too), `dateFrom`/`dateTo`. Entry point for anything about past work. |
 | `event_report(id)` | One event with its full agent-run tree and outcome. Main tool for "what happened with X". |
 | `agentrun_report(id)` | One agent run (e.g. a single subagent) when the event report is too big or you need to zoom in. |
 | `log_search` | Daemon log (omit `mcp`) or one MCP's log (`mcp: "whoop"`, `"ms365"`, …). Use for errors the event reports don't explain: crashes, MCP startup failures, auth problems. |

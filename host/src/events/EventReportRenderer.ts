@@ -201,9 +201,9 @@ function renderAgentrunBlock(run: AgentRunRow, ctx: RenderCtx, role: BlockRole):
     lines.push(`${heading} ${role.label} #${run.id} (started ${formatTs(run.createdAt)})`);
     lines.push("");
     lines.push(
-        `Using handler topic \`${run.topic}\` with model ${
-            run.model ? `\`${run.model}\`` : "`—`"
-        }.`,
+        `Using handler topic \`${run.topic}\`${
+            run.handlerPath ? ` (\`${run.handlerPath}\`)` : ""
+        } with model ${run.model ? `\`${run.model}\`` : "`—`"}.`,
     );
     lines.push("");
 

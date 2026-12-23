@@ -357,6 +357,8 @@ export interface AgentRunnerContext {
      * throws.
      */
     readonly stampModel: (model: string, systemPrompt: string | null) => Promise<void>;
+    /** Stamp the loaded handler file's workspace-relative path onto the agentrun row. */
+    readonly stampHandler: (handlerPath: string) => Promise<void>;
     /**
      * Stamp the assembled initial model-message array onto the agentrun
      * row, just before the first `agent.generate()`. The Scheduler
@@ -426,6 +428,7 @@ export class AgentRunner {
      */
     async run(ctx: AgentRunnerContext): Promise<string> {
         const handler = HandlerFile.load(ctx.row.topic, { isExactTopic: ctx.row.isExactTopic });
+        await ctx.stampHandler(handler.relativePath);
         if (handler.shadowedPath !== null) {
             ctx.log.warn(
                 { handlerPath: handler.relativePath, shadowedPath: handler.shadowedPath },

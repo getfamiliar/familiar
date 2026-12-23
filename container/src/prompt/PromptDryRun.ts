@@ -107,6 +107,7 @@ function buildSyntheticRow(input: DryRunInput): AgentRunRow {
         parentAgentrunId: null,
         topic: input.topic,
         isExactTopic: false,
+        handlerPath: null,
         model: null,
         priority: 0,
         state: "running",

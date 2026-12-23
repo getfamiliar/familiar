@@ -1212,6 +1212,9 @@ export class AgentrunScheduler {
             holdStepTimer: () => this.holdStepTimer(active),
             releaseStepTimer: () => this.releaseStepTimer(active),
             listBanners: () => bannerBus.listActive(),
+            stampHandler: async (handlerPath) => {
+                await agentRunBus.update(row.id, { handlerPath });
+            },
             stampModel: async (model, systemPrompt) => {
                 await agentRunBus.update(row.id, {
                     model,

@@ -345,6 +345,7 @@ function buildDryRunRows(input: DryRunInput): RunRows {
         parentAgentrunId: null,
         topic: input.topic,
         isExactTopic: false,
+        handlerPath: null,
         model: null,
         priority: 0,
         state: "running",

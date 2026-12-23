@@ -31,6 +31,7 @@ function fakeRun(over: Partial<AgentRunRow>): AgentRunRow {
         parentAgentrunId: null,
         topic: "chat:cli",
         isExactTopic: false,
+        handlerPath: null,
         model: "featherless/x",
         priority: 100,
         state: "done",
@@ -385,6 +386,22 @@ describe("renderEventReport — truncation & pending", () => {
         assert.match(md, /_\(no steps recorded\)_/);
         // No event-wide token total until the event settles.
         assert.ok(!md.includes("Tokens used across the event"));
+    });
+});
+
+describe("handler line", () => {
+    it("names the handler file that ran, when known", () => {
+        const { event, runs, stepsByRun } = buildTree();
+        const opts = { verbosity: 0, truncate: true } as const;
+        const stamped = runs.map((run) => ({ ...run, handlerPath: "chat/index.md" }));
+        assert.match(
+            renderEventReport(event, stamped, stepsByRun, opts),
+            /Using handler topic `[^`]+` \(`chat\/index\.md`\) with model/,
+        );
+        assert.match(
+            renderEventReport(event, runs, stepsByRun, opts),
+            /Using handler topic `[^`]+` with model/,
+        );
     });
 });
 

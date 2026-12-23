@@ -35,6 +35,7 @@ Neues CLI Tool: `logs`
 
 - Additional storage providers: Google Drive, Dropbox, ...
 - Additional calendar providers: Google Calendar, ...
+- Local models - currently we only support what models.dev has to offer. A new plugin "localmodels" that accepts local models running on mac minis etc. would be good. Would have to allow non-SSL upstream connections.
 - MS365: Enable / Disable Out of Office Notes
 - Alternativen Modellprovider testen: Synthetic.new - wie Featherless, 30€ / Monat, scheinbar zuverlässiger
 - User-based extra PIP packages need a new method - the baked-in packages from the image cannot / should not be directly extended by endusers as this requires a full checkout of the project source to be able to build. Seems overkill, we need a better feature here that allows adding PIP packages with a short-timed online agent container.
