@@ -86,3 +86,61 @@ describe("resolveModelRef — aliases", () => {
         assert.equal(resolveModelRef("speedy", withoutAliases).modelId, "speedy");
     });
 });
+
+describe("resolveModelRef — reasoning suffix", () => {
+    const withDeepAlias: ProviderCatalogue = {
+        ...catalogue,
+        aliases: { ...catalogue.aliases, deep: "openai/gpt-5@medium" },
+    };
+
+    it("splits the level off bare and provider-prefixed ids", () => {
+        assert.deepEqual(resolveModelRef("zai-org/GLM-5.1@High", catalogue), {
+            provider: "featherless",
+            modelId: "zai-org/GLM-5.1",
+            alias: undefined,
+            reasoning: "high",
+        });
+        assert.deepEqual(resolveModelRef("openai/gpt-5@low", catalogue), {
+            provider: "openai",
+            modelId: "gpt-5",
+            alias: undefined,
+            reasoning: "low",
+        });
+    });
+
+    it("applies a suffix to an alias", () => {
+        assert.deepEqual(resolveModelRef("smart@xhigh", catalogue), {
+            provider: "openai",
+            modelId: "gpt-5",
+            alias: "smart",
+            reasoning: "xhigh",
+        });
+    });
+
+    it("takes the alias target's level unless the caller overrides it", () => {
+        assert.equal(resolveModelRef("deep", withDeepAlias).reasoning, "medium");
+        assert.equal(resolveModelRef("deep", withDeepAlias).modelId, "gpt-5");
+        assert.equal(resolveModelRef("deep@none", withDeepAlias).reasoning, "none");
+    });
+
+    it("applies a suffix to an unconfigured standard alias", () => {
+        const withoutAliases: ProviderCatalogue = {
+            ...catalogue,
+            defaultModel: "zai-org/GLM-5.1",
+            aliases: {},
+        };
+        assert.deepEqual(resolveModelRef("fast@low", withoutAliases), {
+            provider: "featherless",
+            modelId: "zai-org/GLM-5.1",
+            alias: undefined,
+            reasoning: "low",
+        });
+    });
+
+    it("leaves @-parts that are no level in the model id", () => {
+        assert.equal(resolveModelRef("gpt-5.4@eu", catalogue).modelId, "gpt-5.4@eu");
+        assert.equal(resolveModelRef("gpt-5.4@eu", catalogue).reasoning, undefined);
+        assert.equal(resolveModelRef("gpt-5.4@eu@high", catalogue).modelId, "gpt-5.4@eu");
+        assert.equal(resolveModelRef("@cf/meta/llama", catalogue).modelId, "@cf/meta/llama");
+    });
+});

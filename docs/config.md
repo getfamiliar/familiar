@@ -10,7 +10,7 @@ The file is a YAML mapping of top-level groups:
 | --- | --- | --- |
 | `core` | platform | Postgres password, default chat channel, `autoUpdate`, log retention, timezone, agent step timeout, tool knobs, `writablePaths`, `plugins` (the optional plugins to load, managed with `familiar plugins add|remove`). |
 | `avatar` | platform | The assistant's identity: `name` and its face, one key per avatar option (see below). |
-| `inference` | platform | `defaultProvider`, `defaultModel`, `aliases`, retries, context management, debug captures. The API keys live in the secret store (`inference/keys/<provider>`, see [`docs/secrets.md`](secrets.md)). |
+| `inference` | platform | `defaultProvider`, `defaultModel`, `aliases`, retries, context management, debug captures. The API keys live in the secret store (`inference/keys/<provider>`, see [`docs/secrets.md`](secrets.md)). Every model ref (`defaultModel`, alias values, a handler's `model:`, plugin model settings) may end in a reasoning level `@none` / `@minimal` / `@low` / `@medium` / `@high` / `@xhigh` / `@max`, e.g. `aliases.deep: hetzner/zai-org/GLM-5.3@high` (see [`docs/prompting.md`](prompting.md)). |
 | `mail` / `calendar` | platform | Cross-provider safety knobs (`allowSend`, `recipientWhitelist`, `allowAttendees`, `emitEventsInDev`). |
 | `chat` | platform | `chat.compaction.thresholdBytes` / `keepUncompactedBytes`. |
 | `storage` | platform | Cloud-storage mounts and policy (managed with `familiar storage …`). |

@@ -11,7 +11,9 @@ import {
     BASTION_TOKEN_HEADER,
     type ConfigService,
     type HostLanguageModel,
+    modelRefLabel,
     resolveModelRef,
+    withReasoningLevel,
 } from "@getfamiliar/shared";
 
 /**
@@ -116,7 +118,8 @@ function readAliases(config: ConfigService): Record<string, string> {
 /**
  * Build a language model for a host-side caller (plugins via
  * `ctx.inference.languageModel`). Same ref semantics as a handler's
- * `model:` (aliases, `fast`/`smart` fallbacks, `<provider>/<id>`); the
+ * `model:` (aliases, `fast`/`smart` fallbacks, `<provider>/<id>`, an
+ * `@<level>` reasoning suffix sent as the AI SDK's `reasoning` option); the
  * calls go through the bastion's `/llm/<provider>/` reverse proxy.
  *
  * @param modelRef Alias, bare id or `<provider>/<id>`; default model when omitted.
@@ -152,18 +155,23 @@ export async function buildHostLanguageModel(
         );
     }
     const bastion = deps.bastion();
-    const model = builder(
+    const providerModel = builder(
         resolved.provider,
         `${bastion.baseUrl.replace(/\/$/, "")}/llm/${resolved.provider}`,
         {
             [BASTION_TOKEN_HEADER]: bastion.token,
         },
     )(resolved.modelId);
+    const model =
+        resolved.reasoning === undefined
+            ? providerModel
+            : withReasoningLevel(providerModel, resolved.reasoning);
     return {
         model,
-        label: `${resolved.provider}/${resolved.modelId}`,
+        label: modelRefLabel(resolved),
         provider: resolved.provider,
         modelId: resolved.modelId,
         ...(resolved.alias === undefined ? {} : { alias: resolved.alias }),
+        ...(resolved.reasoning === undefined ? {} : { reasoning: resolved.reasoning }),
     };
 }

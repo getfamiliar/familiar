@@ -16,6 +16,7 @@ import type { Logger } from "./logging/Logger.js";
 import type { MailApi } from "./Mail.js";
 import type { MailStyleTemplate } from "./MailStyleTemplate.js";
 import type { ModelMetaData, ModelProviderDescriptor } from "./ModelMetaData.js";
+import type { ReasoningLevel } from "./ModelRef.js";
 import type { ScratchFile } from "./Scratch.js";
 import type { SecretInputApi } from "./SecretInput.js";
 import type { SecretsApi } from "./Secrets.js";
@@ -197,12 +198,14 @@ export interface McpInfo {
 /** A model built by `ctx.inference.languageModel`. */
 export interface HostLanguageModel {
     readonly model: LanguageModelV4;
-    /** `<provider>/<modelId>` after alias resolution, for logs and records. */
+    /** `<provider>/<modelId>[@<level>]` after alias resolution, for logs and records. */
     readonly label: string;
     readonly provider: string;
     readonly modelId: string;
     /** The `inference.aliases` key the ref was resolved through, if any. */
     readonly alias?: string;
+    /** Reasoning level of the ref's `@<level>` suffix; the model sends it on every request. */
+    readonly reasoning?: ReasoningLevel;
 }
 
 /** A plugin-owned docker image for `ctx.images.ensure`. */

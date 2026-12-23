@@ -320,6 +320,22 @@ ${extra}
         assert.equal(result.ok, false);
         assert.ok(result.errors.some((e) => e.includes("is itself an alias")));
     });
+
+    it("rejects an alias pointing at another alias with a reasoning suffix", () => {
+        const result = lintConfigFile(
+            withInference(`  aliases:\n    deep: workhorse@high\n    workhorse: zai-org/GLM-5.1`),
+        );
+        assert.equal(result.ok, false);
+        assert.ok(result.errors.some((e) => e.includes("is itself an alias")));
+    });
+
+    it("accepts an alias value with a reasoning suffix", () => {
+        const result = lintConfigFile(withInference(`  aliases:\n    deep: zai-org/GLM-5.1@high`));
+        assert.equal(
+            result.errors.some((e) => e.includes("inference.aliases")),
+            false,
+        );
+    });
 });
 
 describe("ConfigLinter — webserver", () => {

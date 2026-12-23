@@ -4,6 +4,7 @@ import {
     ASSISTANT_NAME_CONFIG_KEY,
     findAvatarConfigProblems,
     type Logger,
+    splitReasoningSuffix,
 } from "@getfamiliar/shared";
 import { parse, YAMLParseError } from "yaml";
 import {
@@ -196,7 +197,8 @@ const ALIAS_NAME_PATTERN = /^[\w-]+$/;
 /**
  * Validate the optional `inference.aliases` map (alias name → model ref).
  * Each key must match {@link ALIAS_NAME_PATTERN}, each value must be a
- * non-empty string, and a value must not name another alias — aliases
+ * non-empty string, and a value must not name another alias, also not
+ * with an `@<level>` reasoning suffix (`fast@high`) — aliases
  * resolve exactly one level deep, so a chain would silently be treated
  * as a bare model id.
  *
@@ -224,7 +226,7 @@ function lintInferenceAliases(root: Record<string, unknown>, errors: string[]): 
             );
             continue;
         }
-        if (Object.hasOwn(aliases, value)) {
+        if (Object.hasOwn(aliases, splitReasoningSuffix(value).ref)) {
             errors.push(
                 `inference.aliases.${name}: value "${value}" is itself an alias; aliases cannot point to other aliases.`,
             );

@@ -181,9 +181,15 @@ export {
 } from "./ModelMetaData.js";
 export {
     type ModelRefCatalogue,
+    modelRefLabel,
+    REASONING_LEVELS,
+    type ReasoningLevel,
+    type ReasoningSplit,
     type ResolvedModelRef,
     resolveModelRef,
     STANDARD_MODEL_ALIASES,
+    splitReasoningSuffix,
+    withReasoningLevel,
 } from "./ModelRef.js";
 export { renderMarkdownToHtml } from "./markdownHtml.js";
 export { escapeTableCell, markdownTable, writeMarkdown } from "./markdownOutput.js";

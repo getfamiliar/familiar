@@ -7,7 +7,13 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import { createXai } from "@ai-sdk/xai";
-import { type ModelRefCatalogue, resolveModelRef } from "@getfamiliar/shared";
+import {
+    type ModelRefCatalogue,
+    modelRefLabel,
+    type ReasoningLevel,
+    resolveModelRef,
+    withReasoningLevel,
+} from "@getfamiliar/shared";
 
 export {
     type ResolvedModelRef,
@@ -213,8 +219,10 @@ export class ModelFactory {
     /**
      * Build a chat language-model object for the requested model ref.
      * Returns the constructed `LanguageModelV4`, a `label` of the form
-     * `<provider>/<modelId>`, the `alias` name when the ref was an
-     * `inference.aliases` key, and the resolved `provider` / `modelId`
+     * `<provider>/<modelId>[@<level>]`, the `alias` name when the ref was an
+     * `inference.aliases` key, the `reasoning` level of an `@<level>`
+     * suffix (the model then sends it as the AI SDK's `reasoning` call
+     * option on every request), and the resolved `provider` / `modelId`
      * pair separately — the provider prefix is filled in even when the
      * handler declared it bare. Callers persist the label on
      * `agentruns.model` for traceability, and use the resolved pair to
@@ -222,7 +230,8 @@ export class ModelFactory {
      * import("./ModelMetadataClient.js").fetchModelMetaData}).
      *
      * @param modelRef Handler-declared model identifier — an
-     *   `inference.aliases` key, bare, or `<provider>/<modelId>`. Falls back to the passed config
+     *   `inference.aliases` key, bare, or `<provider>/<modelId>`, each optionally
+     *   with an `@<level>` reasoning suffix. Falls back to the passed config
      *   `inference.defaultProvider` / `inference.defaultModel` when undefined.
      * @throws If the passed config is misconfigured, the provider in the
      *   prefix isn't enabled in `inference.providers`, or its npm package is
@@ -234,15 +243,22 @@ export class ModelFactory {
         provider: string;
         modelId: string;
         alias?: string;
+        reasoning?: ReasoningLevel;
     } {
         const cat = getCatalogue();
-        const { provider, modelId, alias } = resolveModelRef(modelRef, cat);
+        const resolved = resolveModelRef(modelRef, cat);
+        const { provider, modelId, alias, reasoning } = resolved;
+        const providerModel = builderFor(provider, cat)(modelId);
         return {
-            model: builderFor(provider, cat)(modelId),
-            label: `${provider}/${modelId}`,
+            model:
+                reasoning === undefined
+                    ? providerModel
+                    : withReasoningLevel(providerModel, reasoning),
+            label: modelRefLabel(resolved),
             provider,
             modelId,
             alias,
+            ...(reasoning === undefined ? {} : { reasoning }),
         };
     }
 }

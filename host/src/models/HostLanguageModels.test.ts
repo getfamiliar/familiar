@@ -49,6 +49,17 @@ describe("buildHostLanguageModel", () => {
         assert.equal(built.model.modelId, "deepseek-v4-pro");
     });
 
+    it("carries a reasoning suffix into label and result, not into the model id", async () => {
+        const built = await buildHostLanguageModel(
+            "smart@High",
+            deps(configWith(CONFIG), { deepseek: "@ai-sdk/openai-compatible" }),
+        );
+        assert.equal(built.label, "deepseek/deepseek-v4-pro@high");
+        assert.equal(built.reasoning, "high");
+        assert.equal(built.modelId, "deepseek-v4-pro");
+        assert.equal(built.model.modelId, "deepseek-v4-pro");
+    });
+
     it("falls back to the default model for an unconfigured standard alias", async () => {
         const built = await buildHostLanguageModel(
             "fast",
